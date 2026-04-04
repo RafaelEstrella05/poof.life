@@ -292,7 +292,39 @@ Requirements:
     html = html.replace(/^```[^\n]*\n/, "").replace(/```\s*$/, "").trim();
   }
 
-  return html;
+  // --- PASS 4: Review & Refinement ---
+  console.log("\n[PASS 4] Reviewing and refining the page...");
+
+  const pass4System = `You are a senior frontend developer reviewing an event page for quality. You will receive the original design brief, the content document, and the generated HTML. Your job is to find and fix any issues, then output the corrected HTML.
+
+Check for:
+1. Content fidelity — every section, headline, paragraph, and pull quote from the content document must appear verbatim in the HTML
+2. Visual hierarchy — hero, story sections, and footer must be structurally distinct and well-weighted
+3. Palette usage — the 3 brand colors from the design brief must be used consistently throughout (backgrounds, accents, text highlights)
+4. Animation quality — at least 3 CSS animations that match the event's emotional tone
+5. Mobile responsiveness — layout must work cleanly at 375px viewport width
+6. Accessibility — images have alt text, headings are semantic, text contrast is sufficient
+7. Premium polish — generous whitespace, coherent typography scale, section rhythm feels intentional
+
+If you find issues, fix them. If the HTML is already excellent, output it unchanged.
+
+Output ONLY the full HTML document — no markdown fences, no explanation, no text before or after the HTML.`;
+
+  const pass4Input = `Design brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContent:\n${JSON.stringify(contentDoc, null, 2)}\n\nGenerated HTML:\n${html}`;
+  const refinedRawHtml = await callOllama(BUILDER_MODEL, pass4System, pass4Input);
+
+  let refinedHtml = refinedRawHtml.trim();
+  if (refinedHtml.startsWith("```")) {
+    refinedHtml = refinedHtml.replace(/^```[^\n]*\n/, "").replace(/```\s*$/, "").trim();
+  }
+
+  // Fall back to pass 3 output if pass 4 returns something that doesn't look like HTML
+  if (!refinedHtml.includes("<html") && !refinedHtml.includes("<!DOCTYPE")) {
+    console.log("  Pass 4 output invalid, keeping pass 3 result.");
+    return html;
+  }
+
+  return refinedHtml;
 }
 
 // ---------------------------------------------------------------------------
