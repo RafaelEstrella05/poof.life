@@ -469,6 +469,91 @@ Output ONLY the raw HTML — no markdown code fences, no explanation, no comment
   console.log(`\nTest deployment running at: http://localhost:${port}\n`);
 }
 
+async function stopTestDeploymentFlow() {
+  const registry = loadRegistry();
+  const running = registry.sites.filter((s) => isProcessRunning(s.pid));
+
+  if (running.length === 0) {
+    console.log("\n  No running test deployments found.\n");
+    return;
+  }
+
+  printTestSiteTable(registry.sites);
+
+  const indexStr = await rl.question("Enter test deployment number to stop (or 0 to cancel): ");
+  const index = parseInt(indexStr, 10);
+
+  if (!index || index < 1 || index > registry.sites.length) {
+    console.log("Cancelled.");
+    return;
+  }
+
+  const site = registry.sites[index - 1];
+
+  if (!isProcessRunning(site.pid)) {
+    console.log(`\n  "${site.name}" is already stopped.\n`);
+    return;
+  }
+
+  try {
+    process.kill(site.pid);
+    console.log(`\n  Stopped "${site.name}".\n`);
+  } catch (e) {
+    console.warn(`  Could not stop server: ${e.message}`);
+  }
+
+  site.pid = null;
+  saveRegistry(registry);
+}
+
+async function startTestDeploymentFlow() {
+  const registry = loadRegistry();
+  const stopped = registry.sites.filter((s) => !isProcessRunning(s.pid));
+
+  if (stopped.length === 0) {
+    console.log("\n  No stopped test deployments found.\n");
+    return;
+  }
+
+  printTestSiteTable(registry.sites);
+
+  const indexStr = await rl.question("Enter test deployment number to start (or 0 to cancel): ");
+  const index = parseInt(indexStr, 10);
+
+  if (!index || index < 1 || index > registry.sites.length) {
+    console.log("Cancelled.");
+    return;
+  }
+
+  const site = registry.sites[index - 1];
+
+  if (isProcessRunning(site.pid)) {
+    console.log(`\n  "${site.name}" is already running at http://localhost:${site.port}\n`);
+    return;
+  }
+
+  const sitePath = path.join(TEST_SITES_DIR, site.name);
+  if (!fs.existsSync(sitePath)) {
+    console.log(`\n  Site files not found at ${sitePath}\n`);
+    return;
+  }
+
+  // Reuse existing port if available, otherwise find a new one
+  let port = site.port;
+  if (!(await isPortAvailable(port))) {
+    console.log(`  Port ${port} is in use, finding a new one...`);
+    port = await nextAvailablePort(registry);
+  }
+
+  const pid = startTestServer(sitePath, port);
+  site.pid = pid;
+  site.port = port;
+  saveRegistry(registry);
+
+  await new Promise((r) => setTimeout(r, 600));
+  console.log(`\n  Started "${site.name}" at http://localhost:${port}\n`);
+}
+
 async function pushToProductionFlow() {
   const registry = loadRegistry();
   if (registry.sites.length === 0) {
@@ -551,9 +636,11 @@ async function main() {
     console.log("  2. Delete a production deployment");
     console.log("  3. Create a new website (AI-generated) → production");
     console.log("  4. List test deployments");
-    console.log("  5. Delete a test deployment");
-    console.log("  6. Create a new test deployment (AI-generated)");
-    console.log("  7. Push a test deployment to production");
+    console.log("  5. Start a test deployment");
+    console.log("  6. Stop a test deployment");
+    console.log("  7. Delete a test deployment");
+    console.log("  8. Create a new test deployment (AI-generated)");
+    console.log("  9. Push a test deployment to production");
     console.log("  0. Exit");
     console.log();
 
@@ -578,12 +665,18 @@ async function main() {
           await listTestDeploymentsFlow();
           break;
         case "5":
-          await deleteTestDeploymentFlow();
+          await startTestDeploymentFlow();
           break;
         case "6":
-          await createTestDeploymentFlow();
+          await stopTestDeploymentFlow();
           break;
         case "7":
+          await deleteTestDeploymentFlow();
+          break;
+        case "8":
+          await createTestDeploymentFlow();
+          break;
+        case "9":
           await pushToProductionFlow();
           break;
         default:
