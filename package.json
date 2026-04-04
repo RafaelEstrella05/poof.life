@@ -1,0 +1,16 @@
+{
+  "name": "hello-world-agent",
+  "version": "1.0.0",
+  "description": "Deploys a static site to Vercel via the REST API — foundation for an AI-driven deployment agent.",
+  "type": "module",
+  "main": "deploy.js",
+  "scripts": {
+    "deploy": "node deploy.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.6.1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
