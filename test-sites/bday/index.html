@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Celebrating Our Little Angel's Blessed Birthday – Photo Gallery</title>
+    <meta name="description" content="A warm, faith‑filled look back at the joyous birthday celebration of our beloved child, featuring family prayers, sweet treats, and treasured memories shared with loved ones.">
+    <style>
+        body {
+            margin: 0;
+            font-family: 'Arial', sans-serif;
+            background-color: #FFF5E1;
+            color: #333;
+            line-height: 1.6;
+        }
+        .header {
+            text-align: center;
+            padding: 40px 20px;
+            background-color: #FFD700;
+            color: #333;
+        }
+        .hero {
+            text-align: center;
+            padding: 60px 20px;
+            background-color: #FFF5E1;
+            color: #333;
+        }
+        .container {
+            width: 90%;
+            max-width: 800px;
+            margin: auto;
+        }
+        h1, h2, h3 {
+            font-weight: normal;
+        }
+        h1 {
+            font-size: 3em;
+            margin-bottom: 20px;
+        }
+        h2 {
+            font-size: 2.5em;
+            margin-bottom: 20px;
+        }
+        .section {
+            padding: 60px 20px;
+            background-color: #FFF5E1;
+            border-top: 1px solid #FFD700;
+        }
+        .fade-in {
+            opacity: 0;
+            transform: translateY(20px);
+            transition: opacity 0.8s ease, transform 0.8s ease;
+        }
+        .gallery-placeholder {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+            gap: 20px;
+            margin-top: 40px;
+        }
+        .image-placeholder {
+            width: 100%;
+            height: 200px;
+            background-color: #FFC0CB;
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #333;
+        }
+        .pull-quote {
+            font-style: italic;
+            margin-top: 40px;
+            text-align: center;
+            padding: 20px;
+            border-left: 5px solid #FFD700;
+            background-color: rgba(255, 198, 203, 0.2);
+        }
+        footer {
+            text-align: center;
+            padding: 40px 20px;
+            background-color: #FFC0CB;
+            color: #333;
+        }
+        @media (max-width: 600px) {
+            h1 {
+                font-size: 2em;
+            }
+            h2 {
+                font-size: 2em;
+            }
+            .gallery-placeholder {
+                grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>A Day of Blessings and Joy</h1>
+        <p>Relive the love, prayers, and sweet moments that made this birthday unforgettable.</p>
+    </div>
+    <div class="hero container fade-in">
+        <h2>Welcome to Our Little Angel's Birthday Celebration</h2>
+        <p>From the first sunrise, the house buzzed with anticipation as relatives gathered to honor the gift of life that God has bestowed upon our precious daughter. The gentle hum of "Ama Namin" filled the air, and the family knelt together, offering heartfelt gratitude before the cake was even set on the table.</p>
+    </div>
+    <section class="section container fade-in">
+        <h2>Our Blessing Story</h2>
+        <p>Before the candles were lit, we gathered around the altar of our home to pray. Together with parents, grandparents, godparents, and dear friends, we lifted our voices in gratitude and asked for continued guidance and protection over our child. The blessing ceremony, steeped in Filipino Catholic tradition, set the tone for a day filled with love and reverence.</p>
+    </section>
+    <section class="section container fade-in">
+        <h2>Gallery</h2>
+        <div class="gallery-placeholder">
+            <div class="image-placeholder">Image 1</div>
+            <div class="image-placeholder">Image 2</div>
+            <div class="image-placeholder">Image 3</div>
+            <div class="image-placeholder">Image 4</div>
+            <div class="image-placeholder">Image 5</div>
+        </div>
+    </section>
+    <div class="pull-quote container fade-in">
+        "Our hearts overflow with gratitude—God's blessings, family love, and the joy of watching our little one blossom." – Mom
+    </div>
+    <section class="section container fade-in">
+        <h2>Thank You</h2>
+        <p>Our deepest thanks go to every auntie, uncle, godparent, and friend who joined us in prayer and celebration. Your presence, blessings, and warm wishes have made this birthday a treasured chapter in our family story.</p>
+    </section>
+    <section class="section container fade-in">
+        <h2>Messages from Loved Ones</h2>
+        <p>Read the heartfelt messages left by family and friends—words of love, encouragement, and gratitude that echo the spirit of the day and keep the celebration alive in our hearts.</p>
+    </section>
+    <footer>
+        With love and gratitude, the Santos family
+    </footer>
+    <script>
+        document.addEventListener("DOMContentLoaded", function() {
+            const elements = document.querySelectorAll('.fade-in');
+            const observer = new IntersectionObserver((entries) => {
+                entries.forEach(entry => {
+                    if (entry.isIntersecting) {
+                        entry.target.style.opacity = '1';
+                        entry.target.style.transform = 'translateY(0)';
+                    }
+                });
+            }, { threshold: 0.2 });
+
+            elements.forEach(element => observer.observe(element));
+        });
+    </script>
+</body>
+</html>

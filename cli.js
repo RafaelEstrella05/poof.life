@@ -13,7 +13,8 @@ const VERCEL_TOKEN = process.env.VERCEL_TOKEN;
 const API_BASE = "https://api.vercel.com";
 const POLL_INTERVAL_MS = 2000;
 const OLLAMA_BASE = "http://localhost:11434";
-const OLLAMA_MODEL = "qwen3:32b";
+const CLARIFICATION_MODEL = "qwen2.5:latest";
+const BUILDER_MODEL = "qwen2.5-coder:32b";
 
 const TEST_SITES_DIR = path.join(__dirname, "test-sites");
 const REGISTRY_FILE = path.join(TEST_SITES_DIR, "registry.json");
@@ -97,15 +98,17 @@ async function pollDeployment(deploymentId) {
 }
 
 // ---------------------------------------------------------------------------
-// Ollama helper
+// Ollama helpers
 // ---------------------------------------------------------------------------
 
-async function generateWithOllama(prompt) {
-  process.stdout.write("\nGenerating HTML");
+async function callOllama(model, systemPrompt, userPrompt) {
+  const body = { model, prompt: userPrompt, stream: true };
+  if (systemPrompt) body.system = systemPrompt;
+
   const res = await fetch(`${OLLAMA_BASE}/api/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model: OLLAMA_MODEL, prompt, stream: true }),
+    body: JSON.stringify(body),
   });
 
   if (!res.ok) {
@@ -133,6 +136,163 @@ async function generateWithOllama(prompt) {
   clearInterval(dotTimer);
   process.stdout.write("\n");
   return fullResponse;
+}
+
+function safeParseJSON(text) {
+  let cleaned = text.trim();
+  // Strip markdown fences
+  if (cleaned.startsWith("```")) {
+    cleaned = cleaned.replace(/^```[^\n]*\n/, "").replace(/```\s*$/, "").trim();
+  }
+  // Strip any leading/trailing non-JSON text before the first { or [
+  const start = cleaned.search(/[{[]/);
+  const end = Math.max(cleaned.lastIndexOf("}"), cleaned.lastIndexOf("]"));
+  if (start !== -1 && end !== -1) {
+    cleaned = cleaned.slice(start, end + 1);
+  }
+  return JSON.parse(cleaned);
+}
+
+async function getLargeModel() {
+  try {
+    const res = await fetch(`${OLLAMA_BASE}/api/tags`);
+    if (!res.ok) return CLARIFICATION_MODEL;
+    const data = await res.json();
+    const models = (data.models ?? []).map((m) => m.name);
+    if (models.length === 0) return CLARIFICATION_MODEL;
+
+    // Sort by parameter count extracted from model name (e.g. "32b" > "14b" > "7b")
+    const getParams = (name) => {
+      const match = name.match(/(\d+)b/i);
+      return match ? parseInt(match[1], 10) : 0;
+    };
+    models.sort((a, b) => getParams(b) - getParams(a));
+    return models[0];
+  } catch {
+    return CLARIFICATION_MODEL;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Event page generation pipeline
+// ---------------------------------------------------------------------------
+
+async function runEventPagePipeline(topic) {
+  const largeModel = await getLargeModel();
+
+  // --- ROUND 1: First Clarification ---
+  console.log("\n[ROUND 1] Generating questions...");
+  const r1Raw = await callOllama(
+    CLARIFICATION_MODEL,
+    `You are a warm, caring event page creator who has just read someone's event description carefully. Ask 2-3 specific, human follow-up questions that will help you create a deeply personal webpage. Never ask about anything already mentioned in the description. Sound like a thoughtful friend, not a generic form. Be warm and genuinely curious.`,
+    `The person wants to create an event page for:\n\n"${topic}"\n\nAsk 2-3 warm, specific follow-up questions based on what they've shared.`
+  );
+
+  console.log("\n" + r1Raw.trim());
+  const r1Answers = await rl.question("\n> ");
+
+  // --- ROUND 2: Deep Clarification ---
+  console.log("\n[ROUND 2] Checking for follow-ups...");
+  const r2Raw = await callOllama(
+    CLARIFICATION_MODEL,
+    `You are a warm event page creator. You have an event description and initial answers. Your job: decide if you need 1-2 deeper questions about personal details, emotional moments, or key people — details that would make the page truly special and personal. If you already have enough information to create something beautiful and meaningful, respond with exactly one word: SKIP\nOtherwise, ask 1-2 deeper questions in a warm, human tone.`,
+    `Original event:\n"${topic}"\n\nRound 1 answers:\n${r1Answers}\n\nDo you need deeper details, or do you have enough? (Respond SKIP or ask 1-2 questions)`
+  );
+
+  let r2Answers = "";
+  const r2Trimmed = r2Raw.trim();
+  if (r2Trimmed.toUpperCase().startsWith("SKIP")) {
+    console.log("\nPerfect — I have everything I need. Building your page now...");
+  } else {
+    console.log("\n" + r2Trimmed);
+    r2Answers = await rl.question("\n> ");
+  }
+
+  // Build full context for the generation passes
+  const fullContext = [
+    `Original event: "${topic}"`,
+    `Round 1 answers: ${r1Answers}`,
+    r2Answers ? `Round 2 answers: ${r2Answers}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  // --- PASS 1: Event Intelligence ---
+  console.log("\n[PASS 1] Analyzing event...");
+
+  const pass1System = `You are an event intelligence analyst. Analyze the event details and output ONLY a valid JSON object — no markdown fences, no explanation, no extra text before or after. The JSON must have exactly these fields:
+{
+  "event_type": "",
+  "tone": "",
+  "cultural_context": "",
+  "key_people": [],
+  "traditions": [],
+  "palette": ["#hex1", "#hex2", "#hex3"],
+  "mood": "",
+  "sections": [],
+  "sensitivity": "",
+  "do_not_say": [],
+  "audience": ""
+}`;
+
+  let eventBrief;
+  try {
+    eventBrief = safeParseJSON(await callOllama(largeModel, pass1System, fullContext));
+  } catch {
+    console.log("  Retrying Pass 1...");
+    eventBrief = safeParseJSON(await callOllama(largeModel, pass1System, fullContext));
+  }
+
+  // --- PASS 2: Copywriting & Narrative ---
+  console.log("\n[PASS 2] Writing copy...");
+
+  const pass2System = `You are a warm, gifted event copywriter. You write as if you know the family personally. Never echo the user's exact words back verbatim — transform them into something beautiful and emotionally resonant. Match the cultural tone and sensitivity indicated in the brief. Output ONLY a valid JSON object — no markdown fences, no explanation, nothing else before or after the JSON. The JSON must have exactly these fields:
+{
+  "page_title": "",
+  "meta_description": "",
+  "hero_headline": "",
+  "hero_subheading": "",
+  "story_paragraphs": [],
+  "pull_quote": "",
+  "sections": [
+    { "heading": "", "body": "" }
+  ],
+  "footer_note": ""
+}`;
+
+  const pass2Input = `Event brief:\n${JSON.stringify(eventBrief, null, 2)}`;
+  let contentDoc;
+  try {
+    contentDoc = safeParseJSON(await callOllama(largeModel, pass2System, pass2Input));
+  } catch {
+    console.log("  Retrying Pass 2...");
+    contentDoc = safeParseJSON(await callOllama(largeModel, pass2System, pass2Input));
+  }
+
+  // --- PASS 3: Design & Build ---
+  console.log("\n[PASS 3] Building the page...");
+
+  const pass3System = `You are an expert frontend developer who creates emotionally resonant, premium event pages. You will receive a design brief and a content document. Output ONLY a single complete index.html file — no markdown fences, no explanation, no text before or after the HTML.
+
+Requirements:
+- Use the exact color palette from the design brief
+- Embed ALL copy from the content document exactly as written — do not rewrite or summarize it
+- Mobile responsive layout
+- Smooth CSS animations: fade-in on scroll, subtle transitions throughout
+- Image placeholder zones styled with the palette (rounded containers with a soft background)
+- No external dependencies — pure HTML, CSS, and vanilla JS only
+- All CSS inside a <style> tag in <head>; all JS inside a <script> tag before </body>
+- The page should feel premium and emotionally resonant, not like a generic template`;
+
+  const pass3Input = `Design brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContent:\n${JSON.stringify(contentDoc, null, 2)}`;
+  const rawHtml = await callOllama(BUILDER_MODEL, pass3System, pass3Input);
+
+  let html = rawHtml.trim();
+  if (html.startsWith("```")) {
+    html = html.replace(/^```[^\n]*\n/, "").replace(/```\s*$/, "").trim();
+  }
+
+  return html;
 }
 
 // ---------------------------------------------------------------------------
@@ -284,7 +444,7 @@ async function deleteDeploymentFlow() {
 
 async function createWebsiteFlow() {
   console.log();
-  const topic = await rl.question("What should the website be about? ");
+  const topic = await rl.question("Describe the event or occasion for this page: ");
   if (!topic.trim()) {
     console.log("No topic provided. Cancelled.");
     return;
@@ -298,27 +458,7 @@ async function createWebsiteFlow() {
 
   const projectName = sanitizeName(name);
 
-  const prompt = `You are an expert web developer. Create a complete, beautiful, single-file HTML page for the following topic:
-
-"${topic.trim()}"
-
-Requirements:
-- All CSS must be inside a <style> tag in the <head>
-- All JavaScript must be inside a <script> tag at the end of <body>
-- No external dependencies — no CDN links, no external fonts (use system fonts)
-- Modern, polished design with a dark or light theme (your choice)
-- Fully responsive layout
-- Include meaningful content relevant to the topic
-- The page should feel complete and production-ready
-
-Output ONLY the raw HTML — no markdown code fences, no explanation, no comments outside the HTML.`;
-
-  const raw = await generateWithOllama(prompt);
-
-  let html = raw.trim();
-  if (html.startsWith("```")) {
-    html = html.replace(/^```[^\n]*\n/, "").replace(/```\s*$/, "").trim();
-  }
+  const html = await runEventPagePipeline(topic.trim());
 
   const files = [
     {
@@ -401,7 +541,7 @@ async function createTestDeploymentFlow() {
   const registry = loadRegistry();
 
   console.log();
-  const topic = await rl.question("What should the website be about? ");
+  const topic = await rl.question("Describe the event or occasion for this page: ");
   if (!topic.trim()) {
     console.log("Cancelled.");
     return;
@@ -430,26 +570,7 @@ async function createTestDeploymentFlow() {
     return;
   }
 
-  const prompt = `You are an expert web developer. Create a complete, beautiful, single-file HTML page for the following topic:
-
-"${topic.trim()}"
-
-Requirements:
-- All CSS must be inside a <style> tag in the <head>
-- All JavaScript must be inside a <script> tag at the end of <body>
-- No external dependencies — no CDN links, no external fonts (use system fonts)
-- Modern, polished design with a dark or light theme (your choice)
-- Fully responsive layout
-- Include meaningful content relevant to the topic
-- The page should feel complete and production-ready
-
-Output ONLY the raw HTML — no markdown code fences, no explanation, no comments outside the HTML.`;
-
-  const raw = await generateWithOllama(prompt);
-  let html = raw.trim();
-  if (html.startsWith("```")) {
-    html = html.replace(/^```[^\n]*\n/, "").replace(/```\s*$/, "").trim();
-  }
+  const html = await runEventPagePipeline(topic.trim());
 
   // Save site files
   const sitePath = path.join(TEST_SITES_DIR, projectName);
