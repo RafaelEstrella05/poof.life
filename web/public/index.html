@@ -1,0 +1,1225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>poof.life</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg: #f0f2f5;
+  --card: #ffffff;
+  --header: #18181b;
+  --accent: #7c3aed;
+  --accent-light: #ede9fe;
+  --accent-hover: #6d28d9;
+  --success: #16a34a;
+  --success-bg: #dcfce7;
+  --error: #dc2626;
+  --error-bg: #fee2e2;
+  --warn: #d97706;
+  --warn-bg: #fef3c7;
+  --text: #18181b;
+  --muted: #71717a;
+  --border: #e4e4e7;
+  --radius: 10px;
+  --shadow: 0 1px 3px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.05);
+  --shadow-md: 0 4px 6px -1px rgba(0,0,0,.1), 0 2px 4px -1px rgba(0,0,0,.06);
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Header ── */
+header {
+  background: var(--header);
+  color: white;
+  padding: 0 1.25rem;
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  height: 56px;
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  box-shadow: 0 2px 8px rgba(0,0,0,.25);
+  flex-shrink: 0;
+}
+
+.brand {
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #a78bfa;
+  white-space: nowrap;
+}
+
+nav {
+  display: flex;
+  gap: 2px;
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+nav::-webkit-scrollbar { display: none; }
+
+nav button {
+  background: none;
+  border: none;
+  color: #a1a1aa;
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all .15s;
+  white-space: nowrap;
+}
+nav button:hover { background: rgba(255,255,255,.08); color: white; }
+nav button.active { background: rgba(167,139,250,.2); color: #a78bfa; }
+
+/* ── Main ── */
+main {
+  flex: 1;
+  padding: 1.5rem;
+  max-width: 1100px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.view { display: none; }
+.view.active { display: block; }
+
+/* ── Cards ── */
+.card {
+  background: var(--card);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  border: 1px solid var(--border);
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: .875rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.card-title {
+  font-size: .9375rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.card-body { padding: 1.25rem; }
+
+/* ── Buttons ── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  padding: .45rem 1rem;
+  border-radius: 6px;
+  font-size: .8125rem;
+  font-weight: 500;
+  border: none;
+  cursor: pointer;
+  transition: all .15s;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+
+.btn-primary { background: var(--accent); color: white; }
+.btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+
+.btn-ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+.btn-ghost:hover:not(:disabled) { background: var(--bg); color: var(--text); }
+
+.btn-danger { background: var(--error-bg); color: var(--error); }
+.btn-danger:hover:not(:disabled) { background: #fca5a5; }
+
+.btn-success { background: var(--success-bg); color: var(--success); }
+.btn-success:hover:not(:disabled) { background: #86efac; }
+
+.btn-sm { padding: .3rem .7rem; font-size: .75rem; }
+.btn-lg { padding: .65rem 1.5rem; font-size: .9375rem; }
+
+/* ── Badges ── */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: .6875rem;
+  font-weight: 600;
+  letter-spacing: .02em;
+  text-transform: uppercase;
+}
+.badge-ready, .badge-running { background: var(--success-bg); color: var(--success); }
+.badge-error { background: var(--error-bg); color: var(--error); }
+.badge-building, .badge-queued, .badge-initializing { background: var(--warn-bg); color: var(--warn); }
+.badge-stopped, .badge-canceled, .badge-unknown { background: #f4f4f5; color: var(--muted); }
+
+/* ── Table ── */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+th {
+  text-align: left;
+  padding: .5rem 1rem;
+  font-size: .6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+td {
+  padding: .75rem 1rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+tr:last-child td { border-bottom: none; }
+tr:hover td { background: #fafafa; }
+
+.cell-name { font-weight: 500; font-size: .875rem; }
+.cell-url a { color: var(--accent); font-size: .8125rem; text-decoration: none; }
+.cell-url a:hover { text-decoration: underline; }
+.cell-actions { display: flex; gap: .375rem; flex-wrap: wrap; }
+
+/* ── Empty state ── */
+.empty {
+  padding: 3rem 1rem;
+  text-align: center;
+  color: var(--muted);
+  font-size: .875rem;
+}
+.empty-icon { font-size: 2.5rem; display: block; margin-bottom: .5rem; opacity: .4; }
+
+/* ── Section header row ── */
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1rem;
+}
+.section-title { font-size: 1.125rem; font-weight: 700; }
+
+/* ── Generate view ── */
+#gen-form-card { max-width: 680px; }
+.form-group { margin-bottom: 1.25rem; }
+.form-label { display: block; font-size: .8125rem; font-weight: 600; margin-bottom: .375rem; color: var(--text); }
+.form-hint { font-size: .75rem; color: var(--muted); margin-top: .25rem; }
+
+textarea.form-control, input.form-control {
+  width: 100%;
+  padding: .625rem .875rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: .875rem;
+  font-family: inherit;
+  color: var(--text);
+  background: white;
+  transition: border-color .15s, box-shadow .15s;
+  resize: vertical;
+}
+textarea.form-control:focus, input.form-control:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(124,58,237,.12);
+}
+
+.radio-group { display: flex; gap: .75rem; flex-wrap: wrap; }
+.radio-label {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .5rem 1rem;
+  border: 2px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: .875rem;
+  transition: all .15s;
+}
+.radio-label:hover { border-color: var(--accent); }
+.radio-label input { accent-color: var(--accent); }
+.radio-label.selected { border-color: var(--accent); background: var(--accent-light); }
+
+/* ── Session view ── */
+#gen-session { max-width: 780px; }
+
+.progress-bar-wrap {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem 1.25rem;
+  margin-bottom: 1rem;
+  box-shadow: var(--shadow);
+}
+
+.progress-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: .8125rem;
+  color: var(--muted);
+  margin-bottom: .5rem;
+}
+.progress-label strong { color: var(--text); }
+
+.progress-track {
+  height: 6px;
+  background: #e4e4e7;
+  border-radius: 99px;
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), #a78bfa);
+  border-radius: 99px;
+  transition: width .4s ease;
+}
+
+/* ── Chat ── */
+.chat-area {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.25rem;
+  margin-bottom: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  box-shadow: var(--shadow);
+  max-height: 420px;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+}
+
+.msg {
+  display: flex;
+  flex-direction: column;
+  gap: .25rem;
+  max-width: 90%;
+}
+.msg-ai { align-self: flex-start; }
+.msg-user { align-self: flex-end; }
+.msg-system { align-self: center; max-width: 100%; }
+
+.bubble {
+  padding: .625rem .875rem;
+  border-radius: 12px;
+  font-size: .875rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.msg-ai .bubble { background: #f4f4f5; border-bottom-left-radius: 3px; }
+.msg-user .bubble { background: var(--accent); color: white; border-bottom-right-radius: 3px; }
+.msg-system .bubble { background: var(--warn-bg); color: var(--warn); font-size: .8125rem; text-align: center; }
+.msg-log .bubble { background: transparent; color: var(--muted); font-size: .8125rem; padding: .25rem 0; }
+
+.typing::after {
+  content: '▋';
+  animation: blink .7s step-start infinite;
+  opacity: 1;
+}
+@keyframes blink { 50% { opacity: 0; } }
+
+/* ── Answer input ── */
+.answer-area {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem;
+  margin-bottom: 1rem;
+  box-shadow: var(--shadow);
+  display: flex;
+  gap: .75rem;
+  align-items: flex-end;
+}
+.answer-area textarea {
+  flex: 1;
+  min-height: 60px;
+  max-height: 140px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: .5rem .75rem;
+  font-size: .875rem;
+  font-family: inherit;
+  resize: vertical;
+}
+.answer-area textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(124,58,237,.12); }
+
+/* ── Terminal ── */
+.terminal-wrap {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: 1rem;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.terminal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: .6rem 1rem;
+  background: #27272a;
+  color: #a1a1aa;
+  font-size: .75rem;
+  cursor: pointer;
+  user-select: none;
+}
+.terminal-header:hover { background: #3f3f46; }
+.terminal-body {
+  background: #18181b;
+  color: #d4d4d8;
+  font-family: "SF Mono", "Fira Code", "Cascadia Code", Consolas, monospace;
+  font-size: .75rem;
+  line-height: 1.55;
+  padding: .875rem 1rem;
+  max-height: 260px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  scroll-behavior: smooth;
+}
+.terminal-body.collapsed { display: none; }
+
+/* ── Done state ── */
+#gen-done {
+  max-width: 680px;
+}
+.done-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 2rem;
+  text-align: center;
+  box-shadow: var(--shadow-md);
+}
+.done-icon {
+  width: 56px; height: 56px;
+  border-radius: 50%;
+  background: var(--success-bg);
+  color: var(--success);
+  font-size: 1.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 auto 1rem;
+}
+.done-title { font-size: 1.375rem; font-weight: 700; margin-bottom: .375rem; }
+.done-subtitle { color: var(--muted); font-size: .875rem; margin-bottom: 1.5rem; }
+.done-url {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .5rem 1rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: .8125rem;
+  color: var(--accent);
+  text-decoration: none;
+  margin-bottom: 1.5rem;
+  word-break: break-all;
+}
+.done-actions { display: flex; gap: .75rem; justify-content: center; flex-wrap: wrap; }
+
+/* ── Preview iframe ── */
+.preview-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,.6);
+  z-index: 200;
+  align-items: center;
+  justify-content: center;
+}
+.preview-overlay.open { display: flex; }
+.preview-box {
+  background: white;
+  border-radius: var(--radius);
+  overflow: hidden;
+  width: min(1000px, 96vw);
+  height: 85dvh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 25px 50px -12px rgba(0,0,0,.4);
+}
+.preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: .625rem 1rem;
+  background: #27272a;
+  color: white;
+  font-size: .8125rem;
+  gap: .75rem;
+  flex-shrink: 0;
+}
+.preview-bar span { color: #a1a1aa; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.preview-iframe { flex: 1; border: none; width: 100%; }
+
+/* ── Confirm modal ── */
+.modal-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,.5);
+  z-index: 300;
+  align-items: center;
+  justify-content: center;
+}
+.modal-overlay.open { display: flex; }
+.modal {
+  background: var(--card);
+  border-radius: var(--radius);
+  padding: 1.5rem;
+  width: min(420px, 92vw);
+  box-shadow: var(--shadow-md);
+}
+.modal-title { font-size: 1rem; font-weight: 700; margin-bottom: .5rem; }
+.modal-body { font-size: .875rem; color: var(--muted); margin-bottom: 1.25rem; line-height: 1.5; }
+.modal-actions { display: flex; gap: .75rem; justify-content: flex-end; }
+
+/* ── Toast ── */
+.toast-wrap {
+  position: fixed;
+  bottom: 1.25rem;
+  right: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+  z-index: 400;
+}
+.toast {
+  padding: .625rem 1rem;
+  border-radius: 7px;
+  font-size: .8125rem;
+  font-weight: 500;
+  box-shadow: var(--shadow-md);
+  animation: slideIn .2s ease;
+  max-width: 320px;
+}
+.toast-success { background: #18181b; color: #86efac; }
+.toast-error { background: #18181b; color: #fca5a5; }
+@keyframes slideIn { from { opacity: 0; transform: translateY(8px); } }
+
+/* ── Utility ── */
+.hidden { display: none !important; }
+.flex { display: flex; }
+.gap-2 { gap: .5rem; }
+.mt-1 { margin-top: 1rem; }
+
+/* ── Responsive ── */
+@media (max-width: 640px) {
+  main { padding: 1rem .75rem; }
+  .card-body { padding: 1rem; }
+  .cell-actions { flex-direction: column; }
+  .done-actions { flex-direction: column; }
+}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">✨ poof.life</div>
+  <nav>
+    <button id="nav-production" onclick="showView('production')">Production</button>
+    <button id="nav-test" onclick="showView('test')">Test Sites</button>
+    <button id="nav-generate" onclick="showView('generate')" class="active" style="color:#a78bfa">+ Generate</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ── Production view ── -->
+  <div id="view-production" class="view">
+    <div class="section-header">
+      <div class="section-title">Production Deployments</div>
+      <button class="btn btn-ghost" onclick="refreshProduction()">↻ Refresh</button>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>State</th>
+              <th>URL</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="prod-tbody">
+            <tr><td colspan="4"><div class="empty"><span class="empty-icon">⟳</span>Loading…</div></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Test sites view ── -->
+  <div id="view-test" class="view">
+    <div class="section-header">
+      <div class="section-title">Test Sites</div>
+      <button class="btn btn-ghost" onclick="refreshTestSites()">↻ Refresh</button>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Status</th>
+              <th>Port</th>
+              <th>Created</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="test-tbody">
+            <tr><td colspan="5"><div class="empty"><span class="empty-icon">⟳</span>Loading…</div></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Generate view ── -->
+  <div id="view-generate" class="view active">
+
+    <!-- Form -->
+    <div id="gen-form-card" class="card">
+      <div class="card-header">
+        <div class="card-title">Generate a New Event Page</div>
+      </div>
+      <div class="card-body">
+        <div class="form-group">
+          <label class="form-label" for="g-topic">Describe the event or occasion</label>
+          <textarea id="g-topic" class="form-control" rows="4" placeholder="e.g. My daughter Sofia's quinceañera celebration — she loves ballet and purple flowers, and the party is at Casa del Sol on March 15th…"></textarea>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="g-name">Project name</label>
+          <input id="g-name" class="form-control" type="text" placeholder="sofia-quinceanera" />
+          <div class="form-hint">Used as the Vercel project name / folder name. Letters, numbers, hyphens only.</div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Deployment target</label>
+          <div class="radio-group">
+            <label class="radio-label selected" id="radio-test-label">
+              <input type="radio" name="deploy-mode" value="test" id="radio-test" checked onchange="onModeChange()"> Test (local preview)
+            </label>
+            <label class="radio-label" id="radio-prod-label">
+              <input type="radio" name="deploy-mode" value="production" id="radio-prod" onchange="onModeChange()"> Production (Vercel)
+            </label>
+          </div>
+        </div>
+        <button class="btn btn-primary btn-lg" onclick="startGenerate()">Generate ✨</button>
+      </div>
+    </div>
+
+    <!-- Session view -->
+    <div id="gen-session" class="hidden">
+
+      <!-- Progress -->
+      <div class="progress-bar-wrap">
+        <div class="progress-label">
+          <strong id="progress-label-text">Starting…</strong>
+          <span id="progress-fraction">0 / 6</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="progress-fill" style="width:0%"></div>
+        </div>
+      </div>
+
+      <!-- Chat messages -->
+      <div class="chat-area" id="chat-area"></div>
+
+      <!-- Answer input (shown when AI asks a question) -->
+      <div class="answer-area hidden" id="answer-area">
+        <textarea id="answer-text" placeholder="Your answer…" rows="2" onkeydown="onAnswerKey(event)"></textarea>
+        <button class="btn btn-primary" onclick="sendAnswer()">Send ↩</button>
+      </div>
+
+      <!-- Terminal (collapsible, shown during generation passes) -->
+      <div class="terminal-wrap hidden" id="terminal-wrap">
+        <div class="terminal-header" onclick="toggleTerminal()">
+          <span>▶ Raw AI output</span>
+          <span id="terminal-toggle-label">collapse</span>
+        </div>
+        <div class="terminal-body" id="terminal-body"></div>
+      </div>
+
+    </div>
+
+    <!-- Done state -->
+    <div id="gen-done" class="hidden">
+      <div class="done-card">
+        <div class="done-icon">✓</div>
+        <div class="done-title" id="done-title">Page generated!</div>
+        <div class="done-subtitle" id="done-subtitle"></div>
+        <a id="done-url-link" class="done-url" href="#" target="_blank">
+          <span id="done-url-text"></span> ↗
+        </a>
+        <div class="done-actions" id="done-actions"></div>
+      </div>
+    </div>
+
+  </div>
+</main>
+
+<!-- Preview overlay -->
+<div class="preview-overlay" id="preview-overlay" onclick="closePreview(event)">
+  <div class="preview-box" onclick="event.stopPropagation()">
+    <div class="preview-bar">
+      <span id="preview-title">Preview</span>
+      <a id="preview-open-link" href="#" target="_blank" class="btn btn-ghost btn-sm" style="color:white;border-color:#52525b">Open ↗</a>
+      <button class="btn btn-ghost btn-sm" style="color:white;border-color:#52525b" onclick="closePreview()">✕ Close</button>
+    </div>
+    <iframe class="preview-iframe" id="preview-iframe" src="about:blank"></iframe>
+  </div>
+</div>
+
+<!-- Confirm modal -->
+<div class="modal-overlay" id="modal-overlay">
+  <div class="modal">
+    <div class="modal-title" id="modal-title"></div>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-danger" id="modal-confirm-btn" onclick="confirmModal()">Delete</button>
+    </div>
+  </div>
+</div>
+
+<!-- Toasts -->
+<div class="toast-wrap" id="toast-wrap"></div>
+
+<script>
+// ── State ──────────────────────────────────────────────────────────────────────
+let ws = null;
+let currentView = 'generate';
+let terminalCollapsed = false;
+let currentAiMsgEl = null; // bubble being streamed
+let pendingConfirm = null;
+let currentPush = null; // name being pushed
+let generationMode = 'test'; // current mode for the active generation
+const PASS_LABELS = [
+  'Round 1: Clarification questions',
+  'Round 2: Deeper details',
+  'Pass 3: Event intelligence analysis',
+  'Pass 4: Copy & narrative',
+  'Pass 5: Building the page',
+  'Pass 6: Review & refinement',
+];
+
+// ── Navigation ─────────────────────────────────────────────────────────────────
+function showView(name) {
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+  document.getElementById('view-' + name).classList.add('active');
+  document.getElementById('nav-' + name).classList.add('active');
+  currentView = name;
+  if (name === 'production') refreshProduction();
+  if (name === 'test') refreshTestSites();
+}
+
+// Auto-activate correct nav on load
+document.getElementById('nav-generate').classList.add('active');
+
+// ── Toast ──────────────────────────────────────────────────────────────────────
+function toast(msg, type = 'success') {
+  const el = document.createElement('div');
+  el.className = `toast toast-${type}`;
+  el.textContent = msg;
+  document.getElementById('toast-wrap').appendChild(el);
+  setTimeout(() => el.remove(), 3500);
+}
+
+// ── Modal ──────────────────────────────────────────────────────────────────────
+function openModal(title, body, confirmLabel, onConfirm, danger = true) {
+  document.getElementById('modal-title').textContent = title;
+  document.getElementById('modal-body').textContent = body;
+  const btn = document.getElementById('modal-confirm-btn');
+  btn.textContent = confirmLabel;
+  btn.className = danger ? 'btn btn-danger' : 'btn btn-primary';
+  pendingConfirm = onConfirm;
+  document.getElementById('modal-overlay').classList.add('open');
+}
+function closeModal() {
+  document.getElementById('modal-overlay').classList.remove('open');
+  pendingConfirm = null;
+}
+function confirmModal() {
+  closeModal();
+  if (pendingConfirm) pendingConfirm();
+}
+
+// ── Preview ────────────────────────────────────────────────────────────────────
+function openPreview(url, title) {
+  document.getElementById('preview-title').textContent = title;
+  document.getElementById('preview-iframe').src = url;
+  document.getElementById('preview-open-link').href = url;
+  document.getElementById('preview-overlay').classList.add('open');
+}
+function closePreview(e) {
+  if (e && e.target !== document.getElementById('preview-overlay')) return;
+  document.getElementById('preview-overlay').classList.remove('open');
+  document.getElementById('preview-iframe').src = 'about:blank';
+}
+
+// ── Production deployments ─────────────────────────────────────────────────────
+async function refreshProduction() {
+  const tbody = document.getElementById('prod-tbody');
+  tbody.innerHTML = `<tr><td colspan="4"><div class="empty"><span class="empty-icon">⟳</span>Loading…</div></td></tr>`;
+  try {
+    const res = await fetch('/api/deployments');
+    const deployments = await res.json();
+    if (deployments.error) throw new Error(deployments.error);
+    renderProductionTable(deployments);
+  } catch (e) {
+    tbody.innerHTML = `<tr><td colspan="4"><div class="empty" style="color:var(--error)">Error: ${e.message}</div></td></tr>`;
+  }
+}
+
+function stateBadge(state) {
+  const s = (state ?? 'UNKNOWN').toUpperCase();
+  const cls = s === 'READY' ? 'badge-ready'
+    : s === 'ERROR' ? 'badge-error'
+    : s === 'CANCELED' ? 'badge-canceled'
+    : ['BUILDING','QUEUED','INITIALIZING'].includes(s) ? 'badge-building'
+    : 'badge-unknown';
+  return `<span class="badge ${cls}">${s}</span>`;
+}
+
+function renderProductionTable(deployments) {
+  const tbody = document.getElementById('prod-tbody');
+  if (!deployments.length) {
+    tbody.innerHTML = `<tr><td colspan="4"><div class="empty"><span class="empty-icon">🚀</span>No production deployments found.</div></td></tr>`;
+    return;
+  }
+  tbody.innerHTML = deployments.map(d => {
+    const state = d.readyState ?? d.state ?? 'UNKNOWN';
+    const url = d.url ? `https://${d.url}` : null;
+    const id = d.uid ?? d.id;
+    return `<tr>
+      <td class="cell-name">${esc(d.name ?? '—')}</td>
+      <td>${stateBadge(state)}</td>
+      <td class="cell-url">${url ? `<a href="${esc(url)}" target="_blank">${esc(url)}</a>` : '—'}</td>
+      <td class="cell-actions">
+        ${url ? `<button class="btn btn-ghost btn-sm" onclick="openPreview('${esc(url)}','${esc(d.name ?? '')}')">Preview</button>` : ''}
+        <button class="btn btn-danger btn-sm" onclick="deleteProdDeployment('${esc(id)}','${esc(d.name ?? id)}')">Delete</button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+async function deleteProdDeployment(id, name) {
+  openModal(
+    'Delete production deployment',
+    `Delete "${name}"? This cannot be undone.`,
+    'Delete',
+    async () => {
+      try {
+        const res = await fetch(`/api/deployments/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        toast(`Deleted "${name}"`);
+        refreshProduction();
+      } catch (e) { toast(e.message, 'error'); }
+    }
+  );
+}
+
+// ── Test sites ─────────────────────────────────────────────────────────────────
+async function refreshTestSites() {
+  const tbody = document.getElementById('test-tbody');
+  tbody.innerHTML = `<tr><td colspan="5"><div class="empty"><span class="empty-icon">⟳</span>Loading…</div></td></tr>`;
+  try {
+    const res = await fetch('/api/test-sites');
+    const sites = await res.json();
+    if (sites.error) throw new Error(sites.error);
+    renderTestTable(sites);
+  } catch (e) {
+    tbody.innerHTML = `<tr><td colspan="5"><div class="empty" style="color:var(--error)">Error: ${e.message}</div></td></tr>`;
+  }
+}
+
+function renderTestTable(sites) {
+  const tbody = document.getElementById('test-tbody');
+  if (!sites.length) {
+    tbody.innerHTML = `<tr><td colspan="5"><div class="empty"><span class="empty-icon">🧪</span>No test sites found. Generate one!</div></td></tr>`;
+    return;
+  }
+  tbody.innerHTML = sites.map(s => {
+    const runBadge = s.running
+      ? `<span class="badge badge-running">Running</span>`
+      : `<span class="badge badge-stopped">Stopped</span>`;
+    const created = s.createdAt ? new Date(s.createdAt).toLocaleDateString() : '—';
+    return `<tr>
+      <td class="cell-name">${esc(s.name)}</td>
+      <td>${runBadge}</td>
+      <td>${s.port ?? '—'}</td>
+      <td>${created}</td>
+      <td class="cell-actions">
+        <button class="btn btn-ghost btn-sm" onclick="openPreview('/preview/${esc(s.name)}/','${esc(s.name)}')">Preview</button>
+        ${s.running
+          ? `<button class="btn btn-ghost btn-sm" onclick="stopTestSite('${esc(s.name)}')">Stop</button>`
+          : `<button class="btn btn-success btn-sm" onclick="startTestSite('${esc(s.name)}')">Start</button>`
+        }
+        <button class="btn btn-primary btn-sm" onclick="pushTestSite('${esc(s.name)}')">Push →</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteTestSite('${esc(s.name)}')">Delete</button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+async function startTestSite(name) {
+  try {
+    const res = await fetch(`/api/test-sites/${encodeURIComponent(name)}/start`, { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    toast(`Started "${name}" on port ${data.port}`);
+    refreshTestSites();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function stopTestSite(name) {
+  try {
+    const res = await fetch(`/api/test-sites/${encodeURIComponent(name)}/stop`, { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    toast(`Stopped "${name}"`);
+    refreshTestSites();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function deleteTestSite(name) {
+  openModal(
+    'Delete test site',
+    `Delete "${name}"? This will remove all local files.`,
+    'Delete',
+    async () => {
+      try {
+        const res = await fetch(`/api/test-sites/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        toast(`Deleted "${name}"`);
+        refreshTestSites();
+      } catch (e) { toast(e.message, 'error'); }
+    }
+  );
+}
+
+function pushTestSite(name) {
+  openModal(
+    'Push to production',
+    `Deploy "${name}" to Vercel production? Make sure you've previewed it first.`,
+    'Push to Production',
+    () => startPushViaWS(name),
+    false
+  );
+}
+
+// ── Mode radio ─────────────────────────────────────────────────────────────────
+function onModeChange() {
+  const val = document.querySelector('input[name="deploy-mode"]:checked').value;
+  document.getElementById('radio-test-label').classList.toggle('selected', val === 'test');
+  document.getElementById('radio-prod-label').classList.toggle('selected', val === 'production');
+}
+
+// ── Generate flow ──────────────────────────────────────────────────────────────
+function startGenerate() {
+  const topic = document.getElementById('g-topic').value.trim();
+  const name = document.getElementById('g-name').value.trim();
+  const mode = document.querySelector('input[name="deploy-mode"]:checked').value;
+
+  if (!topic) { toast('Please describe the event', 'error'); return; }
+  if (!name) { toast('Please enter a project name', 'error'); return; }
+
+  generationMode = mode;
+  initSession();
+  connectWS({ type: 'generate', topic, name, mode });
+}
+
+function startPushViaWS(name) {
+  currentPush = name;
+  showView('generate');
+  initSession();
+  connectWS({ type: 'push', name });
+}
+
+function initSession() {
+  document.getElementById('gen-form-card').classList.add('hidden');
+  document.getElementById('gen-session').classList.remove('hidden');
+  document.getElementById('gen-done').classList.add('hidden');
+
+  document.getElementById('chat-area').innerHTML = '';
+  document.getElementById('terminal-body').textContent = '';
+  document.getElementById('terminal-wrap').classList.add('hidden');
+  document.getElementById('answer-area').classList.add('hidden');
+  currentAiMsgEl = null;
+
+  setProgress(0, 'Connecting…');
+}
+
+function resetGenerate() {
+  if (ws) { ws.close(); ws = null; }
+  document.getElementById('gen-form-card').classList.remove('hidden');
+  document.getElementById('gen-session').classList.add('hidden');
+  document.getElementById('gen-done').classList.add('hidden');
+  document.getElementById('g-topic').value = '';
+  document.getElementById('g-name').value = '';
+  currentPush = null;
+}
+
+// ── WebSocket ──────────────────────────────────────────────────────────────────
+function connectWS(initMsg) {
+  if (ws) ws.close();
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}`);
+
+  ws.addEventListener('open', () => {
+    ws.send(JSON.stringify(initMsg));
+  });
+
+  ws.addEventListener('message', (e) => {
+    const msg = JSON.parse(e.data);
+    handleWsMessage(msg);
+  });
+
+  ws.addEventListener('close', () => { ws = null; });
+  ws.addEventListener('error', () => toast('WebSocket connection error', 'error'));
+}
+
+function handleWsMessage(msg) {
+  switch (msg.type) {
+    case 'pass':
+      onPass(msg.n, msg.label);
+      break;
+    case 'stream':
+      onStream(msg.text);
+      break;
+    case 'question':
+      onQuestion(msg.text);
+      break;
+    case 'log':
+      addLogMsg(msg.text);
+      break;
+    case 'status':
+      updateStatus(msg.text);
+      break;
+    case 'done':
+      onDone(msg);
+      break;
+    case 'error':
+      onError(msg.message);
+      break;
+  }
+}
+
+// ── WS event handlers ──────────────────────────────────────────────────────────
+let currentPassN = 0;
+
+function onPass(n, label) {
+  currentPassN = n;
+  setProgress(n, label);
+
+  // For passes 1-2 (clarification), use chat mode; 3+ use terminal mode
+  if (n <= 2) {
+    document.getElementById('terminal-wrap').classList.add('hidden');
+    // Start a new AI bubble that will receive stream tokens
+    currentAiMsgEl = addAiMsg('', true);
+  } else {
+    // Switch to terminal mode
+    document.getElementById('terminal-wrap').classList.remove('hidden');
+    document.getElementById('terminal-body').textContent += `\n\n── ${label} ──\n`;
+  }
+}
+
+function onStream(text) {
+  if (currentPassN <= 2 && currentAiMsgEl) {
+    // Append to chat bubble
+    currentAiMsgEl.querySelector('.bubble').textContent += text;
+    scrollChat();
+  } else {
+    // Append to terminal
+    const term = document.getElementById('terminal-body');
+    term.textContent += text;
+    term.scrollTop = term.scrollHeight;
+  }
+}
+
+function onQuestion(text) {
+  if (currentAiMsgEl) {
+    // Finalize the bubble (remove typing animation)
+    const bubble = currentAiMsgEl.querySelector('.bubble');
+    bubble.textContent = text;
+    bubble.classList.remove('typing');
+    currentAiMsgEl = null;
+    scrollChat();
+  }
+  // Show answer input
+  document.getElementById('answer-area').classList.remove('hidden');
+  document.getElementById('answer-text').value = '';
+  document.getElementById('answer-text').focus();
+}
+
+function onDone(msg) {
+  if (ws) { ws.close(); ws = null; }
+  document.getElementById('gen-session').classList.add('hidden');
+  document.getElementById('gen-done').classList.remove('hidden');
+
+  if (msg.mode === 'test') {
+    document.getElementById('done-title').textContent = 'Test site generated!';
+    document.getElementById('done-subtitle').textContent = `"${msg.name}" is running locally.`;
+    document.getElementById('done-url-link').href = msg.previewUrl;
+    document.getElementById('done-url-text').textContent = location.origin + msg.previewUrl;
+    document.getElementById('done-actions').innerHTML = `
+      <button class="btn btn-ghost" onclick="openPreview('${esc(msg.previewUrl)}','${esc(msg.name)}')">Preview in app</button>
+      <button class="btn btn-primary" onclick="pushTestSite('${esc(msg.name)}')">Push to Production ↗</button>
+      <button class="btn btn-ghost" onclick="resetGenerate()">Generate another</button>
+    `;
+  } else if (msg.mode === 'production') {
+    document.getElementById('done-title').textContent = 'Deployed to production!';
+    document.getElementById('done-subtitle').textContent = 'Your site is live on Vercel.';
+    document.getElementById('done-url-link').href = msg.url;
+    document.getElementById('done-url-text').textContent = msg.url;
+    document.getElementById('done-actions').innerHTML = `
+      <button class="btn btn-ghost" onclick="openPreview('${esc(msg.url)}','Live site')">Preview in app</button>
+      <button class="btn btn-ghost" onclick="resetGenerate()">Generate another</button>
+    `;
+    refreshProduction();
+  } else if (msg.mode === 'push') {
+    document.getElementById('done-title').textContent = 'Pushed to production!';
+    document.getElementById('done-subtitle').textContent = `"${msg.name}" is now live.`;
+    document.getElementById('done-url-link').href = msg.url;
+    document.getElementById('done-url-text').textContent = msg.url;
+    document.getElementById('done-actions').innerHTML = `
+      <button class="btn btn-ghost" onclick="openPreview('${esc(msg.url)}','Live site')">Preview</button>
+      <button class="btn btn-danger" onclick="cleanupTestAfterPush('${esc(msg.name)}')">Remove test site</button>
+      <button class="btn btn-ghost" onclick="resetGenerate()">Back</button>
+    `;
+    refreshProduction();
+    refreshTestSites();
+  }
+}
+
+async function cleanupTestAfterPush(name) {
+  try {
+    const res = await fetch(`/api/test-sites/${encodeURIComponent(name)}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    toast(`Test site "${name}" removed`);
+    resetGenerate();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+function onError(msg) {
+  addLogMsg('Error: ' + msg, 'error');
+  document.getElementById('answer-area').classList.add('hidden');
+  if (ws) { ws.close(); ws = null; }
+  toast(msg, 'error');
+}
+
+function updateStatus(state) {
+  const term = document.getElementById('terminal-body');
+  term.textContent += `\nDeployment status: ${state}`;
+  term.scrollTop = term.scrollHeight;
+}
+
+// ── Answer ─────────────────────────────────────────────────────────────────────
+function sendAnswer() {
+  const text = document.getElementById('answer-text').value.trim();
+  if (!text || !ws) return;
+
+  // Show user bubble
+  addUserMsg(text);
+  document.getElementById('answer-area').classList.add('hidden');
+
+  ws.send(JSON.stringify({ type: 'answer', text }));
+  currentAiMsgEl = null;
+}
+
+function onAnswerKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendAnswer();
+  }
+}
+
+// ── Chat helpers ───────────────────────────────────────────────────────────────
+function addAiMsg(text, typing = false) {
+  const el = document.createElement('div');
+  el.className = 'msg msg-ai';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble' + (typing ? ' typing' : '');
+  bubble.textContent = text;
+  el.appendChild(bubble);
+  document.getElementById('chat-area').appendChild(el);
+  scrollChat();
+  return el;
+}
+
+function addUserMsg(text) {
+  const el = document.createElement('div');
+  el.className = 'msg msg-user';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = text;
+  el.appendChild(bubble);
+  document.getElementById('chat-area').appendChild(el);
+  scrollChat();
+}
+
+function addLogMsg(text, type = 'log') {
+  const el = document.createElement('div');
+  el.className = `msg msg-${type === 'error' ? 'system' : 'log'}`;
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = text;
+  el.appendChild(bubble);
+  document.getElementById('chat-area').appendChild(el);
+  scrollChat();
+}
+
+function scrollChat() {
+  const area = document.getElementById('chat-area');
+  area.scrollTop = area.scrollHeight;
+}
+
+// ── Progress ───────────────────────────────────────────────────────────────────
+function setProgress(n, label) {
+  const pct = Math.round((n / 6) * 100);
+  document.getElementById('progress-fill').style.width = pct + '%';
+  document.getElementById('progress-label-text').textContent = label ?? PASS_LABELS[n - 1] ?? 'Working…';
+  document.getElementById('progress-fraction').textContent = `${n} / 6`;
+}
+
+// ── Terminal toggle ────────────────────────────────────────────────────────────
+function toggleTerminal() {
+  terminalCollapsed = !terminalCollapsed;
+  document.getElementById('terminal-body').classList.toggle('collapsed', terminalCollapsed);
+  document.getElementById('terminal-toggle-label').textContent = terminalCollapsed ? 'expand' : 'collapse';
+}
+
+// ── Utilities ──────────────────────────────────────────────────────────────────
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+// ── Init ───────────────────────────────────────────────────────────────────────
+refreshProduction();
+refreshTestSites();
+</script>
+</body>
+</html>

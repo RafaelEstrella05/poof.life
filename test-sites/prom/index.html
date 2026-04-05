@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Springfield High School Prom 2026 – A Night to Remember</title>
+    <meta name="description" content="Celebrate the magic of senior year at Springfield High's Prom 2026. From the glittering entrance to the crowning ceremony, join students, families, and staff for an unforgettable evening of dance, dinner, and memories.">
+    <style>
+        body {
+            font-family: 'Arial', sans-serif;
+            margin: 0;
+            padding: 0;
+            color: #000000;
+            background-color: #FFFFFF;
+            overflow-x: hidden;
+        }
+        .hero {
+            text-align: center;
+            padding: 100px 20px;
+            background-color: #FFD700;
+            color: #000000;
+            position: relative;
+            animation: fadeIn 3s ease-out;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .hero h1 {
+            font-size: 3em;
+            margin-bottom: 20px;
+        }
+        .hero p {
+            font-size: 1.5em;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 40px 20px;
+        }
+        .section {
+            opacity: 0;
+            transform: translateY(20px);
+            transition: all 0.5s ease-out;
+            animation-duration: 2s;
+            animation-fill-mode: forwards;
+        }
+        @keyframes slideIn {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .section.active {
+            animation-name: slideIn;
+        }
+        .story {
+            background-color: #FFFFFF;
+            padding: 60px 20px;
+            color: #000000;
+        }
+        .story p {
+            margin-bottom: 20px;
+            font-size: 1.2em;
+        }
+        .pull-quote {
+            text-align: center;
+            background-color: #FFD700;
+            padding: 40px 20px;
+            color: #000000;
+            margin: 40px 0;
+            border-radius: 10px;
+            font-style: italic;
+            animation: pulse 3s infinite alternate;
+        }
+        @keyframes pulse {
+            from { transform: scale(1); }
+            to { transform: scale(1.05); }
+        }
+        .section-heading {
+            text-align: center;
+            margin-bottom: 30px;
+            font-size: 2.5em;
+            color: #FFD700;
+        }
+        .photo-placeholder, .dance-floor-placeholder {
+            background-color: #FFFFFF;
+            border-radius: 10px;
+            height: 400px;
+            margin-bottom: 30px;
+        }
+        footer {
+            text-align: center;
+            padding: 20px 0;
+            background-color: #FFD700;
+            color: #000000;
+        }
+        @media (max-width: 600px) {
+            .hero h1 {
+                font-size: 2em;
+            }
+            .hero p {
+                font-size: 1.2em;
+            }
+            .section-heading {
+                font-size: 2em;
+            }
+            .story p, .pull-quote {
+                font-size: 1em;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="hero">
+        <h1>An Evening of Sparkle, Dance, and Forever Memories</h1>
+        <p>Join us as we celebrate the tradition, romance, and joy of high school prom.</p>
+    </div>
+    <div class="container">
+        <div class="story">
+            <p>From the moment the golden lights flicker on, the courtyard transforms into a canvas of memories waiting to be painted. Students step onto the red carpet, corsages glinting, smiles bright, ready to share a night that will linger long after the final song.</p>
+            <p>Teachers and chaperones watch with pride as the prom king and queen take their place, a reminder that every step forward is built on the support of the community behind them.</p>
+            <p>As the DJ spins timeless beats, friends gather in the photo booth, capturing candid laughter that will become tomorrow’s treasured stories.</p>
+        </div>
+        <blockquote class="pull-quote">
+            Tonight we write the last chapter of high school with laughter, love, and a song that never ends.
+        </blockquote>
+        <div id="welcome" class="section">
+            <h2 class="section-heading">Welcome and Entrance</h2>
+            <p>The evening begins with a dazzling entrance under a canopy of golden lights. Students are greeted by a runway of sparkle, where corsages and boutonnieres add a touch of elegance. A warm welcome from teachers and chaperones sets the tone for a night of celebration and togetherness.</p>
+            <div class="photo-placeholder"></div>
+        </div>
+        <div id="dinner" class="section">
+            <h2 class="section-heading">Dinner and Socializing</h2>
+            <p>Tables dressed in crisp white linens host a delicious dinner, inviting conversation and shared stories. Families and staff mingle with students, creating a tapestry of support and pride that reflects the spirit of the entire school community.</p>
+            <div class="photo-placeholder"></div>
+        </div>
+        <div id="dance" class="section">
+            <h2 class="section-heading">Dance Floor</h2>
+            <p>When the DJ drops the first beat, the dance floor comes alive with black silhouettes against a sea of white lights. From classic hits to the latest chart-toppers, every song beckons friends to spin, sway, and make unforgettable moves together.</p>
+            <div class="dance-floor-placeholder"></div>
+        </div>
+        <div id="awards" class="section">
+            <h2 class="section-heading">Awards and Crowning</h2>
+            <p>The highlight of the night arrives with the crowning ceremony. The prom king and queen are lifted amid cheers, while special awards honor leadership, spirit, and academic excellence. Each accolade shines as a reminder of the shared journey that brought everyone here.</p>
+            <div class="photo-placeholder"></div>
+        </div>
+        <div id="after-party" class="section">
+            <h2 class="section-heading">After-Party</h2>
+            <p>The celebration continues with an upbeat after-party, where the music stays lively and the photo booth remains open for one last round of candid snapshots. A safe, inclusive environment ensures every student can keep the night’s joy alive well into the early morning.</p>
+            <div class="photo-placeholder"></div>
+        </div>
+    </div>
+    <footer>
+        Thank you to our teachers, chaperones, families, and the entire Springfield High community for making this prom a night of golden memories.
+    </footer>
+    <script>
+        document.addEventListener("DOMContentLoaded", function() {
+            const sections = document.querySelectorAll('.section');
+            function handleScroll() {
+                sections.forEach(section => {
+                    const sectionTop = section.offsetTop;
+                    if (window.scrollY >= sectionTop - window.innerHeight / 1.5) {
+                        section.classList.add('active');
+                    }
+                });
+            }
+            window.addEventListener('scroll', handleScroll);
+            handleScroll();
+        });
+    </script>
+</body>
+</html>

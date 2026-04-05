@@ -1,0 +1,20 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    ports:
+      - "4000:4000"
+    volumes:
+      # Persist test sites between restarts and share with CLI
+      - ./test-sites:/app/test-sites
+      # Mount .env for secrets
+      - ./.env:/app/web/.env:ro
+    environment:
+      PORT: "4000"
+      OLLAMA_BASE: "http://host.docker.internal:11434"
+      TEST_SITES_DIR: "/app/test-sites"
+    extra_hosts:
+      # Allows container to reach host Ollama on Linux
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
