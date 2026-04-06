@@ -104,6 +104,7 @@ async function selectVisionModel() {
 const VISION_PROMPT = `Analyze this image for professional web design placement. Return ONLY a valid JSON object — no markdown fences, no explanation text, just raw JSON. Use exactly this structure:
 
 {
+  "visual_description": "",
   "subjects": [],
   "moment_type": "",
   "mood": "",
@@ -122,6 +123,7 @@ const VISION_PROMPT = `Analyze this image for professional web design placement.
 }
 
 Field definitions:
+- visual_description: a detailed plain-language description of exactly what is visible in the image, as if describing it to someone who cannot see it. Include the main subjects, their positions and actions, notable details, the setting, and any visually striking elements that would influence where this image works best on a webpage
 - subjects: array of main subjects, people, or objects visible
 - moment_type: "candid" | "posed" | "detail" | "landscape" | "abstract"
 - mood: emotional tone, e.g. "joyful", "intimate", "energetic", "celebratory"
@@ -369,16 +371,22 @@ async function main() {
       // Read image dimensions and file stats
       const meta = await getImageMeta(filepath);
 
-      // Send to vision model
-      const rawResponse = await analyzeWithOllama(model, filepath);
+      // Send to vision model, retrying up to 3 times if JSON can't be parsed
+      const MAX_ATTEMPTS = 3;
+      let description = null;
+      let rawResponse;
 
-      // Parse structured JSON from model output
-      const description = extractJson(rawResponse);
+      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        rawResponse = await analyzeWithOllama(model, filepath);
+        description = extractJson(rawResponse);
+        if (description) break;
 
-      if (!description) {
-        // Pause bar so the warning is readable
         bar.stop();
-        console.warn(`\n  [warn] ${siteId}/${filename}: Could not parse JSON response — storing raw text in metadata`);
+        if (attempt < MAX_ATTEMPTS) {
+          console.warn(`\n  [warn] ${siteId}/${filename}: Could not parse JSON (attempt ${attempt}/${MAX_ATTEMPTS}) — retrying...`);
+        } else {
+          console.warn(`\n  [warn] ${siteId}/${filename}: Could not parse JSON after ${MAX_ATTEMPTS} attempts — storing raw text in metadata`);
+        }
         bar.start(toProcess.length, analyzed, { site: siteId, file: filename });
       }
 

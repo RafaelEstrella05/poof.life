@@ -392,6 +392,18 @@
       margin-bottom: 8px;
     }
 
+    /* Visual description */
+    .visual-description {
+      font-size: 13px;
+      color: var(--text);
+      line-height: 1.5;
+      margin-bottom: 8px;
+      padding: 8px 10px;
+      background: rgba(255,255,255,0.04);
+      border-radius: 6px;
+      border-left: 3px solid var(--accent);
+    }
+
     /* Design notes */
     .design-notes {
       font-size: 12px;
@@ -646,6 +658,7 @@
           (d.mood        || '').toLowerCase().includes(search) ||
           (d.moment_type || '').toLowerCase().includes(search) ||
           (Array.isArray(d.subjects) ? d.subjects.join(' ') : '').toLowerCase().includes(search) ||
+          (d.visual_description || '').toLowerCase().includes(search) ||
           (d.design_notes || '').toLowerCase().includes(search)
         );
       });
@@ -775,6 +788,11 @@
       ? `<div class="warnings">⚠️ ${esc(warnings.join('; '))}</div>`
       : '';
 
+    // Visual description
+    const visualDescHtml = d.visual_description
+      ? `<div class="visual-description">${esc(d.visual_description)}</div>`
+      : '';
+
     // Design notes
     const notesHtml = d.design_notes
       ? `<div class="design-notes">${esc(d.design_notes)}</div>`
@@ -789,6 +807,7 @@
       <div class="card-body">
         <div class="card-filename">${esc(row.site_id)}/${esc(row.filename)}</div>
         <div class="card-mood">${esc(mood)}</div>
+        ${visualDescHtml}
         ${reasoning ? `<div class="card-reasoning">${esc(reasoning)}</div>` : ''}
         ${chipsHtml}
         ${subjectsHtml}
