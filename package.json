@@ -5,10 +5,17 @@
   "type": "module",
   "main": "deploy.js",
   "scripts": {
-    "deploy": "node deploy.js"
+    "deploy": "node deploy.js",
+    "analyze": "node --no-warnings image-analyzer.js",
+    "analyze:force": "node --no-warnings image-analyzer.js --force",
+    "view": "node --no-warnings viewer-server.js"
   },
   "dependencies": {
-    "dotenv": "^16.6.1"
+    "cli-progress": "^3.12.0",
+    "dotenv": "^16.6.1",
+    "heic-convert": "^2.1.0",
+    "ollama": "^0.5.0",
+    "sharp": "^0.33.2"
   },
   "engines": {
     "node": ">=18"

@@ -124,8 +124,65 @@ Deployment live at: https://hello-world-agent-xxxxxxxxxxxx.vercel.app
 
 ---
 
+## Image Analyzer
+
+Scans event photo folders, runs each image through a local Ollama vision model, and stores structured design-ready descriptions in SQLite. Results are browsable in a dark-theme viewer.
+
+### Folder layout
+
+```
+images/
+  site-bday/
+    photo1.jpg
+    photo2.heic
+  site-prom/
+    group.png
+```
+
+Each folder name must start with `site-`. Supported formats: `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`, `.avif`, `.heic`, `.heif`.
+
+### Requirements
+
+- Node.js 24+ (uses built-in `node:sqlite`)
+- Ollama running locally with a vision model pulled:
+  ```bash
+  ollama pull llama3.2-vision   # recommended
+  # or
+  ollama pull llava
+  ```
+
+### Analyze images
+
+```bash
+# Analyze all site folders
+npm run analyze
+
+# Re-analyze everything (ignore cache)
+npm run analyze:force
+
+# One site only
+npm run analyze -- --site-id=bday
+npm run analyze:force -- --site-id=bday
+```
+
+The script auto-detects the best available vision model, skips already-analyzed images, and saves results to `images.db`.
+
+### Browse results
+
+```bash
+npm run view
+```
+
+Opens the viewer at `http://localhost:3000`. Load `images.db` with the **Open DB** button, then browse by site, filter by placement type, orientation, mood, or free-text search.
+
+Placement color guide: **hero** = gold · **gallery** = blue · **sidebar** = purple · **detail** = green · **skip** = red
+
+---
+
 ## Requirements
 
-- Node.js 18+ (uses native `fetch` and `readline/promises`)
+- Node.js 24+ (uses built-in `node:sqlite` and native `fetch`)
 - A Vercel account (free tier works)
-- For AI site creation: Ollama running locally with `qwen3:32b` pulled
+- Ollama running locally — models needed:
+  - Site generation: `qwen3:32b`
+  - Image analysis: `llama3.2-vision` or `llava`
