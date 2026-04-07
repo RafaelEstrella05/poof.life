@@ -707,6 +707,14 @@ textarea.form-control:focus, input.form-control:focus {
 <script>
 // ── State ──────────────────────────────────────────────────────────────────────
 let ws = null;
+
+function closeWS() {
+  if (!ws) return;
+  ws.onclose = null;
+  ws.onerror = null;
+  ws.close();
+  ws = null;
+}
 let currentView = 'generate';
 let terminalCollapsed = false;
 let currentAiMsgEl = null; // bubble being streamed
@@ -760,8 +768,9 @@ function closeModal() {
   pendingConfirm = null;
 }
 function confirmModal() {
+  const action = pendingConfirm;
   closeModal();
-  if (pendingConfirm) pendingConfirm();
+  if (action) action();
 }
 
 // ── Preview ────────────────────────────────────────────────────────────────────
@@ -973,7 +982,7 @@ function initSession() {
 }
 
 function resetGenerate() {
-  if (ws) { ws.close(); ws = null; }
+  closeWS();
   document.getElementById('gen-form-card').classList.remove('hidden');
   document.getElementById('gen-session').classList.add('hidden');
   document.getElementById('gen-done').classList.add('hidden');
@@ -984,21 +993,38 @@ function resetGenerate() {
 
 // ── WebSocket ──────────────────────────────────────────────────────────────────
 function connectWS(initMsg) {
-  if (ws) ws.close();
+  closeWS();
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(`${proto}//${location.host}`);
+  const sock = new WebSocket(`${proto}//${location.host}`);
+  ws = sock;
 
-  ws.addEventListener('open', () => {
-    ws.send(JSON.stringify(initMsg));
+  sock.addEventListener('open', () => {
+    console.log('[WS] connected, sending', initMsg.type);
+    sock.send(JSON.stringify(initMsg));
   });
 
-  ws.addEventListener('message', (e) => {
+  sock.addEventListener('message', (e) => {
     const msg = JSON.parse(e.data);
+    console.log('[WS] message', msg.type, msg);
     handleWsMessage(msg);
   });
 
-  ws.addEventListener('close', () => { ws = null; });
-  ws.addEventListener('error', () => toast('WebSocket connection error', 'error'));
+  sock.onclose = (e) => {
+    console.log('[WS] closed', e.code, e.reason, 'wasOpen:', sock.wasOpen);
+    if (ws === sock) ws = null;
+    if (!sock.wasOpen) {
+      // never connected — show error in session UI
+      addLogMsg('Could not connect to server (code ' + e.code + '). Is the server running?', 'error');
+      toast('WebSocket connection failed', 'error');
+    }
+  };
+
+  sock.onerror = (e) => {
+    console.error('[WS] error', e);
+    toast('WebSocket error — check the console', 'error');
+  };
+
+  sock.addEventListener('open', () => { sock.wasOpen = true; });
 }
 
 function handleWsMessage(msg) {
@@ -1075,7 +1101,7 @@ function onQuestion(text) {
 }
 
 function onDone(msg) {
-  if (ws) { ws.close(); ws = null; }
+  closeWS();
   document.getElementById('gen-session').classList.add('hidden');
   document.getElementById('gen-done').classList.remove('hidden');
 
@@ -1127,7 +1153,7 @@ async function cleanupTestAfterPush(name) {
 function onError(msg) {
   addLogMsg('Error: ' + msg, 'error');
   document.getElementById('answer-area').classList.add('hidden');
-  if (ws) { ws.close(); ws = null; }
+  closeWS();
   toast(msg, 'error');
 }
 

@@ -57,8 +57,9 @@ async function cancelDeployment(id) {
   }
 }
 
-async function deleteDeployment(id) {
-  const res = await vercelFetch(`/v13/deployments/${id}`, { method: "DELETE" });
+async function deleteDeployment(id, url) {
+  const query = url ? `?url=${encodeURIComponent(url)}` : "";
+  const res = await vercelFetch(`/v13/deployments/${id}${query}`, { method: "DELETE" });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error?.message ?? JSON.stringify(data));
   return data;
@@ -409,7 +410,7 @@ app.delete("/api/deployments/:id", async (req, res) => {
     if (!["READY", "ERROR", "CANCELED"].includes(state)) {
       try { await cancelDeployment(req.params.id); } catch {}
     }
-    await deleteDeployment(req.params.id);
+    await deleteDeployment(req.params.id, info?.url);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -482,11 +483,13 @@ const server = createServer(app);
 const wss = new WebSocketServer({ server });
 
 wss.on("connection", (ws) => {
+  console.log("[WS] client connected");
   const session = new Session(ws);
 
   ws.on("message", (raw) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
+    console.log("[WS] message received:", msg.type, msg.name ?? "");
 
     if (msg.type === "answer") {
       session.answer(msg.text ?? "");
@@ -503,16 +506,18 @@ wss.on("connection", (ws) => {
       if (!topic?.trim() || !name?.trim()) return session.error("Topic and name are required.");
       session.busy = true;
       runPipeline(session, topic.trim(), mode, name.trim())
-        .catch((e) => session.error(e.message));
+        .catch((e) => { console.error("[WS] pipeline error:", e); session.error(e.message); });
     }
 
     if (msg.type === "push") {
       if (!msg.name?.trim()) return session.error("Name is required.");
       session.busy = true;
       runPush(session, msg.name.trim())
-        .catch((e) => session.error(e.message));
+        .catch((e) => { console.error("[WS] push error:", e); session.error(e.message); });
     }
   });
+
+  ws.on("close", () => console.log("[WS] client disconnected"));
 });
 
 // ── Start ──────────────────────────────────────────────────────────────────────
