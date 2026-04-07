@@ -499,10 +499,11 @@ Every pixel has intention. The page should feel like opening a beautiful keepsak
 ═══ MANDATORY DESIGN ELEMENTS ═══
 
 1. TYPOGRAPHY SYSTEM
-   • Include a Google Fonts <link> for a beautiful display font (Playfair Display, Cormorant Garamond, Italiana, or similar high-elegance serif) paired with a clean humanist sans-serif (Inter, DM Sans, or Outfit).
-   • Hero headline: 4–6rem on desktop, fluid with clamp(). Display font. Letter-spacing: -0.02em.
-   • Section headings: 2–3rem. Mix of display and sans depending on section.
-   • Body copy: 1.05–1.15rem, line-height: 1.75, max-width: 65ch for readability.
+   • Include a Google Fonts <link> for a beautiful display font (Playfair Display, Cormorant Garamond, Italiana, or similar high-elegance serif) paired with a clean humanist sans-serif (Inter, DM Sans, or Outfit). Choose fonts that feel premium and intentional — avoid generic defaults like Arial or Times.
+   • Hero headline: clamp(2.5rem, 6vw, 6rem). Display font. Letter-spacing: -0.02em.
+   • Section headings: clamp(1.5rem, 3vw, 3rem). Mix of display and sans depending on section.
+   • Body copy: clamp(0.875rem, 1.5vw, 1.1rem), line-height: 1.75, max-width: 65ch for readability.
+   • All font sizes must use clamp() so they scale fluidly — smaller on phones, larger on desktops. Never use fixed rem/px for headings.
    • Use typographic hierarchy: oversized drop caps or decorative initials on the first story paragraph.
 
 2. HERO SECTION — full 100vh
@@ -535,6 +536,13 @@ Every pixel has intention. The page should feel like opening a beautiful keepsak
 
 6. SECTIONS LAYOUT
    • Minimum 4 distinct sections, each with a unique visual treatment.
+   • Every section must have generous padding: at minimum clamp(3rem, 8vw, 7rem) top/bottom and clamp(1.5rem, 5vw, 5rem) left/right. Never let content feel cramped against the edges.
+   • VARY section layouts — not every section gets its own full row. Mix approaches:
+     - Some sections: two columns side by side on desktop (e.g. text left, visual right) → single column on mobile.
+     - Some sections: three equal columns on desktop → two on tablet → one on mobile.
+     - Some sections: asymmetric split (e.g. 60/40) on desktop → stacked on mobile.
+     - Some sections: full-width centered single column (for pull quotes, closings, dramatic moments).
+     Use CSS Grid with responsive breakpoints for all multi-column layouts. Vary which sections are multi-column vs full-width to create rhythm.
    • Use diagonal or wave SVG dividers between 2–3 section transitions for visual flow.
    • Final section: a warm closing message with the footer_note, centered, on a palette-tinted background.
 
@@ -572,9 +580,12 @@ Every pixel has intention. The page should feel like opening a beautiful keepsak
   const pass4System = `You are a lead designer and senior developer doing a final quality pass on a premium event page. Your job: make it stunning. Output ONLY the full corrected HTML — no markdown, no explanation.
 
 REVIEW CHECKLIST:
-□ Typography: Are display fonts loaded via Google Fonts? Is the type hierarchy dramatic and clear?
+□ Typography: Are display fonts loaded via Google Fonts? Are fonts high-quality and intentional (not generic defaults)? Is the type hierarchy dramatic and clear? Do ALL font sizes use clamp() for fluid scaling?
+□ Font size on mobile: Are headings and body text noticeably smaller on phones vs desktop? clamp() is mandatory — no fixed rem/px for headings.
 □ Hero: Is it full-viewport with compelling background + text overlay? Does text animate on load?
 □ Color: Are palette colors used as CSS variables with gradients (not flat fills)?
+□ Padding: Does every section have generous breathing room — clamp(3rem, 8vw, 7rem) top/bottom? Content should never feel cramped.
+□ Sections layout: Is there a VARIETY of layouts? Some sections should be multi-column (2-col, 3-col, or asymmetric split) side by side on desktop, collapsing to single column on mobile. Not every section should be full-width single column — mix it up intentionally.
 □ Sections: Does each section have a visually distinct treatment? Are there wave/diagonal dividers?
 □ Gallery: ${hasImages && galleryImages.length > 0 ? `Do images [${galleryImages.map((img) => "images/" + img.filename).join(", ")}] appear in an asymmetric masonry grid?` : "Is there a visually rich accent section?"}
 □ Animations: Do elements fade+slide in on scroll via IntersectionObserver?
