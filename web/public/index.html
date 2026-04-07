@@ -529,6 +529,217 @@ textarea.form-control:focus, input.form-control:focus {
   .cell-actions { flex-direction: column; }
   .done-actions { flex-direction: column; }
 }
+
+/* ── Photo upload zone ── */
+.photo-upload-section {
+  margin-top: 1.25rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border);
+}
+.photo-upload-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: .625rem;
+}
+.photo-upload-label {
+  font-size: .8125rem;
+  font-weight: 600;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: .375rem;
+}
+.photo-optional-badge {
+  font-size: .6875rem;
+  font-weight: 500;
+  background: var(--accent-light);
+  color: var(--accent);
+  padding: 2px 7px;
+  border-radius: 99px;
+}
+.drop-zone {
+  border: 2px dashed var(--border);
+  border-radius: 10px;
+  padding: 1.75rem 1rem;
+  text-align: center;
+  cursor: pointer;
+  transition: all .2s;
+  background: #fafafa;
+  position: relative;
+}
+.drop-zone:hover, .drop-zone.drag-over {
+  border-color: var(--accent);
+  background: var(--accent-light);
+}
+.drop-zone input[type="file"] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+  width: 100%;
+  height: 100%;
+}
+.drop-icon { font-size: 1.75rem; margin-bottom: .375rem; }
+.drop-text { font-size: .875rem; font-weight: 500; color: var(--text); margin-bottom: .25rem; }
+.drop-hint { font-size: .75rem; color: var(--muted); }
+
+/* ── Photo grid ── */
+.photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
+  gap: .5rem;
+  margin-top: .75rem;
+}
+.photo-thumb {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #e4e4e7;
+  box-shadow: var(--shadow);
+}
+.photo-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.photo-thumb-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 20px;
+  height: 20px;
+  background: rgba(0,0,0,.65);
+  color: white;
+  border: none;
+  border-radius: 50%;
+  font-size: .625rem;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  transition: background .15s;
+}
+.photo-thumb-remove:hover { background: var(--error); }
+.photo-count-hint {
+  font-size: .75rem;
+  color: var(--muted);
+  margin-top: .5rem;
+}
+
+/* ── Photo analysis cards (session phase) ── */
+.photo-analysis-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: .75rem;
+  margin-bottom: 1rem;
+}
+.photo-analysis-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+  transition: border-color .2s;
+}
+.photo-analysis-card.analyzed { border-color: var(--accent); }
+.photo-analysis-card img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  display: block;
+}
+.photo-analysis-info {
+  padding: .5rem .625rem;
+}
+.photo-analysis-filename {
+  font-size: .6875rem;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-bottom: .25rem;
+}
+.photo-analysis-status {
+  font-size: .6875rem;
+  color: var(--muted);
+}
+.photo-analysis-status.done { color: var(--success); }
+.photo-placement-badge {
+  display: inline-block;
+  font-size: .625rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  padding: 2px 6px;
+  border-radius: 99px;
+  margin-top: .25rem;
+}
+.placement-hero     { background: #fef9c3; color: #854d0e; }
+.placement-gallery  { background: #dbeafe; color: #1e40af; }
+.placement-sidebar  { background: #f3e8ff; color: #7e22ce; }
+.placement-detail   { background: #dcfce7; color: #166534; }
+.placement-background { background: #f4f4f5; color: var(--muted); }
+.placement-skip     { background: var(--error-bg); color: var(--error); }
+
+/* ── Photo analysis phase header ── */
+.analysis-phase-header {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: .875rem 1.25rem;
+  margin-bottom: 1rem;
+  box-shadow: var(--shadow);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.analysis-phase-title {
+  font-size: .9375rem;
+  font-weight: 600;
+}
+.analysis-phase-fraction {
+  font-size: .8125rem;
+  color: var(--muted);
+}
+
+/* ── HEIC placeholder (no browser preview available) ── */
+.photo-no-preview {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: #f4f4f5;
+  color: var(--muted);
+  font-size: 1.25rem;
+  gap: .2rem;
+}
+.photo-no-preview small {
+  font-size: .55rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--muted);
+}
+
+/* ── Spinning loader ── */
+@keyframes spin { to { transform: rotate(360deg); } }
+.spinner {
+  display: inline-block;
+  width: 10px; height: 10px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin .7s linear infinite;
+  vertical-align: middle;
+  margin-right: 4px;
+}
 </style>
 </head>
 <body>
@@ -623,12 +834,44 @@ textarea.form-control:focus, input.form-control:focus {
             </label>
           </div>
         </div>
-        <button class="btn btn-primary btn-lg" onclick="startGenerate()">Generate ✨</button>
+        <!-- Photo upload (optional) -->
+        <div class="photo-upload-section">
+          <div class="photo-upload-header">
+            <span class="photo-upload-label">
+              Photos
+              <span class="photo-optional-badge">optional</span>
+            </span>
+            <span class="photo-count-hint" id="photo-count-label"></span>
+          </div>
+          <div class="drop-zone" id="drop-zone"
+               ondragover="onDragOver(event)" ondragleave="onDragLeave(event)" ondrop="onDrop(event)">
+            <input type="file" id="file-input"
+                   accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,.heic,.heif"
+                   multiple onchange="onFileInputChange(event)">
+            <div class="drop-icon">📷</div>
+            <div class="drop-text">Drop photos here or click to browse</div>
+            <div class="drop-hint">JPEG, PNG, WebP, HEIC · up to 10 photos · AI analyzes each one</div>
+          </div>
+          <div class="photo-grid hidden" id="photo-grid"></div>
+        </div>
+
+        <div style="margin-top:1.25rem">
+          <button class="btn btn-primary btn-lg" onclick="startGenerate()">Generate ✨</button>
+        </div>
       </div>
     </div>
 
     <!-- Session view -->
     <div id="gen-session" class="hidden">
+
+      <!-- Photo analysis phase (shown only when images were uploaded) -->
+      <div id="photo-analysis-phase" class="hidden">
+        <div class="analysis-phase-header">
+          <span class="analysis-phase-title" id="analysis-phase-title">Analyzing photos…</span>
+          <span class="analysis-phase-fraction" id="analysis-phase-fraction"></span>
+        </div>
+        <div class="photo-analysis-grid" id="photo-analysis-grid"></div>
+      </div>
 
       <!-- Progress -->
       <div class="progress-bar-wrap">
@@ -729,6 +972,11 @@ const PASS_LABELS = [
   'Pass 5: Building the page',
   'Pass 6: Review & refinement',
 ];
+
+// Photo upload state
+let uploadedImages = []; // [{ filename, data: base64 (no prefix), mimeType, objectUrl }]
+const MAX_PHOTOS = 10;
+const MAX_DIMENSION = 1400; // max px for canvas compression
 
 // ── Navigation ─────────────────────────────────────────────────────────────────
 function showView(name) {
@@ -957,7 +1205,10 @@ function startGenerate() {
 
   generationMode = mode;
   initSession();
-  connectWS({ type: 'generate', topic, name, mode });
+
+  // Include uploaded images (send as base64 without data URL prefix — server saves them)
+  const images = uploadedImages.map(({ filename, data, mimeType }) => ({ filename, data, mimeType }));
+  connectWS({ type: 'generate', topic, name, mode, images });
 }
 
 function startPushViaWS(name) {
@@ -976,6 +1227,8 @@ function initSession() {
   document.getElementById('terminal-body').textContent = '';
   document.getElementById('terminal-wrap').classList.add('hidden');
   document.getElementById('answer-area').classList.add('hidden');
+  document.getElementById('photo-analysis-phase').classList.add('hidden');
+  document.getElementById('photo-analysis-grid').innerHTML = '';
   currentAiMsgEl = null;
 
   setProgress(0, 'Connecting…');
@@ -988,6 +1241,9 @@ function resetGenerate() {
   document.getElementById('gen-done').classList.add('hidden');
   document.getElementById('g-topic').value = '';
   document.getElementById('g-name').value = '';
+  // Clear uploaded photos
+  uploadedImages = [];
+  renderPhotoGrid();
   currentPush = null;
 }
 
@@ -1029,27 +1285,17 @@ function connectWS(initMsg) {
 
 function handleWsMessage(msg) {
   switch (msg.type) {
-    case 'pass':
-      onPass(msg.n, msg.label);
-      break;
-    case 'stream':
-      onStream(msg.text);
-      break;
-    case 'question':
-      onQuestion(msg.text);
-      break;
-    case 'log':
-      addLogMsg(msg.text);
-      break;
-    case 'status':
-      updateStatus(msg.text);
-      break;
-    case 'done':
-      onDone(msg);
-      break;
-    case 'error':
-      onError(msg.message);
-      break;
+    case 'pass':          onPass(msg.n, msg.label); break;
+    case 'stream':        onStream(msg.text); break;
+    case 'question':      onQuestion(msg.text); break;
+    case 'log':           addLogMsg(msg.text); break;
+    case 'status':        updateStatus(msg.text); break;
+    case 'done':          onDone(msg); break;
+    case 'error':         onError(msg.message); break;
+    case 'image-analysis-start':  onImageAnalysisStart(msg.total); break;
+    case 'photo-analyzing':       onPhotoAnalyzing(msg.current, msg.total, msg.filename); break;
+    case 'photo-analyzed':        onPhotoAnalyzed(msg.index, msg.filename, msg.analysis); break;
+    case 'image-analysis-done':   onImageAnalysisDone(msg.count, msg.skipped); break;
   }
 }
 
@@ -1241,6 +1487,169 @@ function toggleTerminal() {
 // ── Utilities ──────────────────────────────────────────────────────────────────
 function esc(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+// ── Photo upload helpers ───────────────────────────────────────────────────────
+
+function compressImage(file) {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      let { width, height } = img;
+      if (width > MAX_DIMENSION || height > MAX_DIMENSION) {
+        const ratio = Math.min(MAX_DIMENSION / width, MAX_DIMENSION / height);
+        width = Math.round(width * ratio);
+        height = Math.round(height * ratio);
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, width, height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+      URL.revokeObjectURL(objectUrl);
+      // Strip the data URL prefix to get raw base64
+      const base64 = dataUrl.split(',')[1];
+      resolve({ base64, objectUrl: dataUrl });
+    };
+    img.onerror = () => { URL.revokeObjectURL(objectUrl); reject(new Error('Could not load image')); };
+    img.src = objectUrl;
+  });
+}
+
+function isHeic(file) {
+  return (
+    file.type === 'image/heic' || file.type === 'image/heif' ||
+    /\.(heic|heif)$/i.test(file.name)
+  );
+}
+
+function isImage(file) {
+  // file.type can be empty on some OSes for HEIC, so also check extension
+  return file.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|heic|heif|avif|bmp)$/i.test(file.name);
+}
+
+function readRawAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => resolve(e.target.result.split(',')[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function handleFiles(files) {
+  const remaining = MAX_PHOTOS - uploadedImages.length;
+  if (remaining <= 0) { toast(`Maximum ${MAX_PHOTOS} photos allowed`, 'error'); return; }
+  const toAdd = Array.from(files).slice(0, remaining);
+  for (const file of toAdd) {
+    if (!isImage(file)) { toast(`${file.name}: not a supported image`, 'error'); continue; }
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    try {
+      if (isHeic(file)) {
+        // Browsers can't decode HEIC — read raw bytes; server converts to JPEG
+        const base64 = await readRawAsBase64(file);
+        uploadedImages.push({ filename: safeName, data: base64, mimeType: 'image/heic', objectUrl: null });
+      } else {
+        const { base64, objectUrl } = await compressImage(file);
+        uploadedImages.push({ filename: safeName, data: base64, mimeType: 'image/jpeg', objectUrl });
+      }
+    } catch (e) { toast(`${file.name}: ${e.message}`, 'error'); }
+  }
+  renderPhotoGrid();
+}
+
+function renderPhotoGrid() {
+  const grid = document.getElementById('photo-grid');
+  const countLabel = document.getElementById('photo-count-label');
+  if (uploadedImages.length === 0) {
+    grid.classList.add('hidden');
+    countLabel.textContent = '';
+    return;
+  }
+  grid.classList.remove('hidden');
+  countLabel.textContent = `${uploadedImages.length} / ${MAX_PHOTOS} photo${uploadedImages.length > 1 ? 's' : ''}`;
+  grid.innerHTML = uploadedImages.map((img, i) => `
+    <div class="photo-thumb">
+      ${img.objectUrl
+        ? `<img src="${img.objectUrl}" alt="${esc(img.filename)}">`
+        : `<div class="photo-no-preview">📷<small>HEIC</small></div>`}
+      <button class="photo-thumb-remove" onclick="removePhoto(${i})" title="Remove">✕</button>
+    </div>
+  `).join('');
+}
+
+function removePhoto(index) {
+  uploadedImages.splice(index, 1);
+  renderPhotoGrid();
+}
+
+// Drag-and-drop
+function onDragOver(e) { e.preventDefault(); document.getElementById('drop-zone').classList.add('drag-over'); }
+function onDragLeave(e) { document.getElementById('drop-zone').classList.remove('drag-over'); }
+function onDrop(e) {
+  e.preventDefault();
+  document.getElementById('drop-zone').classList.remove('drag-over');
+  handleFiles(e.dataTransfer.files);
+}
+function onFileInputChange(e) {
+  handleFiles(e.target.files);
+  e.target.value = ''; // reset so same file can be re-added after removal
+}
+
+// ── Photo analysis WS handlers ─────────────────────────────────────────────────
+
+function onImageAnalysisStart(total) {
+  const phase = document.getElementById('photo-analysis-phase');
+  const grid = document.getElementById('photo-analysis-grid');
+  document.getElementById('analysis-phase-title').textContent = `Analyzing ${total} photo${total > 1 ? 's' : ''}…`;
+  document.getElementById('analysis-phase-fraction').textContent = `0 / ${total}`;
+  // Build cards from client-side uploadedImages (we already have thumbnails)
+  grid.innerHTML = uploadedImages.map((img, i) => `
+    <div class="photo-analysis-card" id="pac-${i}">
+      ${img.objectUrl
+        ? `<img src="${img.objectUrl}" alt="${esc(img.filename)}">`
+        : `<div class="photo-no-preview" style="aspect-ratio:1">📷<small>HEIC</small></div>`}
+      <div class="photo-analysis-info">
+        <div class="photo-analysis-filename" title="${esc(img.filename)}">${esc(img.filename)}</div>
+        <div class="photo-analysis-status" id="pac-status-${i}">
+          <span class="spinner"></span>Analyzing…
+        </div>
+      </div>
+    </div>
+  `).join('');
+  phase.classList.remove('hidden');
+  scrollChat();
+}
+
+function onPhotoAnalyzing(current, total, filename) {
+  document.getElementById('analysis-phase-fraction').textContent = `${current - 1} / ${total}`;
+}
+
+function onPhotoAnalyzed(index, filename, analysis) {
+  const card = document.getElementById(`pac-${index}`);
+  const statusEl = document.getElementById(`pac-status-${index}`);
+  if (!card || !statusEl) return;
+  card.classList.add('analyzed');
+  const placement = analysis.recommended_placement ?? 'gallery';
+  const placementClass = `placement-${placement}`;
+  statusEl.innerHTML = `<span class="photo-placement-badge ${placementClass}">${placement}</span>`;
+  statusEl.className = 'photo-analysis-status done';
+
+  // Update fraction
+  const fraction = document.getElementById('analysis-phase-fraction');
+  if (fraction) {
+    const [, total] = (fraction.textContent || '0 / 0').split(' / ');
+    fraction.textContent = `${index + 1} / ${total}`;
+  }
+}
+
+function onImageAnalysisDone(count, skipped) {
+  document.getElementById('analysis-phase-title').textContent =
+    skipped ? `${count} photo${count > 1 ? 's' : ''} added (no vision model — skipped analysis)` :
+              `${count} photo${count > 1 ? 's' : ''} analyzed ✓`;
+  document.getElementById('analysis-phase-fraction').textContent = '';
 }
 
 // ── Init ───────────────────────────────────────────────────────────────────────
