@@ -215,7 +215,7 @@ async function selectVisionModel() {
   }
 }
 
-const VISION_PROMPT = `Analyze this event photo for a professional memorial/celebration website. Return ONLY valid JSON — no markdown fences, no explanations:
+const VISION_PROMPT = `Analyze this event photo for a professional event/celebration website. Return ONLY valid JSON — no markdown fences, no explanations:
 {
   "visual_description": "",
   "subjects": [],
@@ -226,19 +226,23 @@ const VISION_PROMPT = `Analyze this event photo for a professional memorial/cele
   "lighting": "natural|artificial|golden-hour|harsh|soft",
   "recommended_placement": "hero|gallery|sidebar|detail|background|skip",
   "placement_reasoning": "",
+  "event_context_clues": "",
+  "guest_count_hint": "intimate|small|medium|large|unknown",
   "design_notes": ""
 }
 Field definitions:
-- visual_description: detailed plain-language description of what is visible, as if describing to someone who cannot see it
+- visual_description: detailed plain-language description of everything visible — people, objects, setting, actions — as if describing to someone who cannot see it
 - subjects: array of main subjects or objects visible
 - moment_type: one of the listed values
-- mood: emotional tone, e.g. "joyful", "intimate", "celebratory", "peaceful"
+- mood: emotional tone, e.g. "joyful", "intimate", "celebratory", "peaceful", "solemn"
 - energy_level: one of the listed values
 - dominant_colors: 2-4 specific color descriptions
 - lighting: one of the listed values
 - recommended_placement: where this image best fits on a webpage
 - placement_reasoning: one sentence why
-- design_notes: freeform notes useful for a web designer`;
+- event_context_clues: observable details that reveal the event type and nature — include any visible decorations, venue type, attire (formal/casual/cultural), food, signage, activities, floral arrangements, or cultural symbols that hint at what kind of event this is (wedding, birthday, graduation, memorial, quinceañera, corporate, etc.)
+- guest_count_hint: approximate gathering size inferred from visible people — "intimate" (<10), "small" (10–30), "medium" (30–100), "large" (100+), or "unknown"
+- design_notes: freeform notes for a web designer about how to incorporate this photo`;
 
 async function analyzeImageWithVision(model, base64Image) {
   const body = {
@@ -317,6 +321,8 @@ class Session {
 async function runPipeline(session, topic, mode, name, images = []) {
   if (session.aborted) return;
   const largeModel = await getLargeModel();
+  const genStart = new Date();
+  session.log(`Generation started at ${genStart.toLocaleTimeString()}.`);
 
   // ── Pre-phase: Analyze uploaded images ──────────────────────────────────────
   let imageAnalyses = [];
@@ -383,9 +389,10 @@ async function runPipeline(session, topic, mode, name, images = []) {
       imageAnalyses.map((img, i) =>
         `Photo ${i + 1} — "${img.filename}"\n` +
         `  Description: ${img.analysis.visual_description ?? "N/A"}\n` +
-        `  Mood: ${img.analysis.mood ?? "N/A"} | Energy: ${img.analysis.energy_level ?? "N/A"}\n` +
+        `  Mood: ${img.analysis.mood ?? "N/A"} | Energy: ${img.analysis.energy_level ?? "N/A"} | Guest count: ${img.analysis.guest_count_hint ?? "unknown"}\n` +
         `  Colors: ${(img.analysis.dominant_colors ?? []).join(", ") || "N/A"}\n` +
         `  Lighting: ${img.analysis.lighting ?? "N/A"}\n` +
+        `  Event context clues: ${img.analysis.event_context_clues ?? "N/A"}\n` +
         `  Recommended placement: ${img.analysis.recommended_placement ?? "gallery"}\n` +
         `  Design notes: ${img.analysis.design_notes ?? "N/A"}`
       ).join("\n\n")
@@ -403,8 +410,8 @@ async function runPipeline(session, topic, mode, name, images = []) {
   session.pass(1, "Generating clarification questions…");
   const r1Raw = await callOllama(
     CLARIFICATION_MODEL,
-    `You are a warm, caring event page creator who has just read someone's event description carefully. Ask 2-3 specific, human follow-up questions that will help you create a deeply personal webpage. Never ask about anything already mentioned in the description. Sound like a thoughtful friend, not a generic form. Be warm and genuinely curious.`,
-    `The person wants to create an event page for:\n\n"${topic}"\n\nAsk 2-3 warm, specific follow-up questions based on what they've shared.`,
+    `You are a warm, caring event page creator who has just read someone's event description carefully. Ask 4-5 specific, human follow-up questions to build a complete, personal picture of the event. Never ask about anything already mentioned. Cover a mix of: (1) the people being honored or celebrated, (2) the atmosphere or vibe they're going for (formal, casual, intimate, festive), (3) key moments or highlights they want captured, (4) any traditions, rituals, or cultural elements, and (5) special details that make this event unique. Sound like a thoughtful friend, not a generic form. Be warm and genuinely curious.`,
+    `The person wants to create an event page for:\n\n"${topic}"\n\nAsk 4-5 warm, specific follow-up questions. Cover who's involved, the atmosphere they want, important moments, traditions, and any details that make this event special.`,
     (t) => session.stream(t)
   );
   if (session.aborted) return;
@@ -517,8 +524,13 @@ Every pixel has intention. The page should feel like opening a beautiful keepsak
    • Story paragraphs with comfortable spacing and a subtle decorative divider (SVG or CSS).
 
 5. ${hasImages && galleryImages.length > 0 ? `PHOTO GALLERY — use these images: ${galleryImages.map((img) => "images/" + img.filename).join(", ")}
-   • Asymmetric masonry-style grid (CSS grid with grid-auto-rows and varied span). NOT a uniform grid.
-   • Each photo: border-radius: 12–16px, subtle box-shadow, hover scale(1.03) with smooth transition.
+   • Responsive 4-tier grid using CSS grid with fr units ONLY — NEVER fixed pixel widths on images:
+     @media (max-width: 480px)  → 1 column: grid-template-columns: 1fr
+     @media (481px–768px)       → 2 columns: grid-template-columns: repeat(2, 1fr)
+     @media (769px–1280px)      → 3 columns masonry style
+     @media (min-width: 1281px) → 4 columns: repeat(4, 1fr)
+   • Gallery container: width: 100%; overflow: hidden. Images: width: 100%; height: auto; object-fit: cover; display: block.
+   • Each photo: border-radius: 12–16px, subtle box-shadow, hover scale(1.03) transition 200ms ease.
    • Wrap in a dark-background section for dramatic contrast.` : "VISUAL ACCENT SECTION\n   • Create a visually rich section with a bold background color/gradient from the palette.\n   • Include decorative geometric elements using CSS (circles, lines) as background accents."}
 
 6. SECTIONS LAYOUT
@@ -539,7 +551,9 @@ Every pixel has intention. The page should feel like opening a beautiful keepsak
 ═══ TECHNICAL REQUIREMENTS ═══
 • Self-contained: all CSS in <style>, all JS in <script> before </body>.
 • Google Fonts via <link> is the ONLY external resource allowed.
-• Fluid responsive — mobile-first. No horizontal scroll on any screen size.
+• Fluid responsive — mobile-first. ZERO horizontal scroll on any screen size. Add overflow-x: hidden to body and all image/gallery containers.
+• 4 responsive breakpoints required: ≤480px (small phones), 481–768px (medium phones/tablets), 769–1280px (laptops), 1281px+ (large/high-res screens). Use clamp() for fluid font sizes.
+• All images: width: 100%; max-width: 100%; height: auto; object-fit: cover. NEVER set a fixed pixel width on any image.
 • All copy from the content document must appear verbatim in the final page.${imagePlacementBlock ? "\n" + imagePlacementBlock : ""}`;
 
   const rawHtml = await callOllama(
@@ -565,6 +579,8 @@ REVIEW CHECKLIST:
 □ Gallery: ${hasImages && galleryImages.length > 0 ? `Do images [${galleryImages.map((img) => "images/" + img.filename).join(", ")}] appear in an asymmetric masonry grid?` : "Is there a visually rich accent section?"}
 □ Animations: Do elements fade+slide in on scroll via IntersectionObserver?
 □ Pull quote: Is there an oversized decorative quotation mark? Is all copy from the content doc present?
+□ Overflow: Does body have overflow-x: hidden? Do all image/gallery containers have overflow: hidden and width: 100%? Are image widths using fr/% units with NO fixed px widths?
+□ Responsive: Are all 4 breakpoints covered? (≤480px → 1-col, 481–768px → 2-col, 769–1280px → 3-col, 1281px+ → 4-col). Does the page scroll cleanly on a 375px-wide phone?
 □ Mobile: Is it fully responsive with fluid typography (clamp())?
 □ Polish: Remove any Lorem ipsum, placeholder text, or generic content. Verify all copy is verbatim.
 ${hasImages ? `□ Images: Are all images (${imageAnalyses.map((img) => "images/" + img.filename).join(", ")}) correctly referenced as relative paths?` : ""}
@@ -612,6 +628,8 @@ Fix ALL issues found. If the page is already excellent, return it unchanged.`;
     saveRegistry(registry);
     await new Promise((r) => setTimeout(r, 600));
 
+    const genEnd = new Date();
+    session.log(`Generation completed at ${genEnd.toLocaleTimeString()} (${((genEnd - genStart) / 1000).toFixed(1)}s total).`);
     session.done({ mode: "test", name: projectName, previewUrl: `/preview/${projectName}/` });
   } else {
     session.log("Creating Vercel deployment…");
@@ -632,6 +650,8 @@ Fix ALL issues found. If the page is already excellent, return it unchanged.`;
       const info = await getDeploymentStatus(deployment.id);
       session.status(info.readyState);
       if (info.readyState === "READY") {
+        const genEnd = new Date();
+        session.log(`Generation completed at ${genEnd.toLocaleTimeString()} (${((genEnd - genStart) / 1000).toFixed(1)}s total).`);
         session.done({ mode: "production", url: `https://${info.url}` });
         return;
       }
