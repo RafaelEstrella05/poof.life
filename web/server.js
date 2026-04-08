@@ -8,6 +8,7 @@ import net from "net";
 import { spawn } from "child_process";
 import { fileURLToPath } from "url";
 import heicConvert from "heic-convert";
+import Anthropic from "@anthropic-ai/sdk";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.join(__dirname, "..");
@@ -23,9 +24,13 @@ const POLL_INTERVAL_MS = 2000;
 const OLLAMA_BASE = process.env.OLLAMA_BASE ?? "http://localhost:11434";
 const CLARIFICATION_MODEL = process.env.CLARIFICATION_MODEL ?? "qwen2.5:latest";
 const BUILDER_MODEL = process.env.BUILDER_MODEL ?? "qwen2.5-coder:32b";
+const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY ?? null;
+const CLAUDE_MODEL = process.env.CLAUDE_MODEL ?? "claude-sonnet-4-6";
 const TEST_SITES_DIR = process.env.TEST_SITES_DIR ?? path.join(ROOT_DIR, "test-sites");
 const REGISTRY_FILE = path.join(TEST_SITES_DIR, "registry.json");
 const PORT = process.env.PORT ?? 4000;
+
+const anthropic = ANTHROPIC_API_KEY ? new Anthropic({ apiKey: ANTHROPIC_API_KEY }) : null;
 
 // ── Vercel helpers ─────────────────────────────────────────────────────────────
 
@@ -145,6 +150,131 @@ function safeParseJSON(text) {
   return JSON.parse(cleaned);
 }
 
+// ── Multi-file output helper ───────────────────────────────────────────────────
+
+// Base JS always injected — handles animations, nav, hamburger, parallax.
+// AI-generated JS is appended after this if present.
+const BASE_SCRIPT = `
+// ── Scroll animations ──────────────────────────────────────────────────────────
+(function() {
+  const obs = new IntersectionObserver((entries) => {
+    entries.forEach(e => { if (e.isIntersecting) { e.target.classList.add('visible'); obs.unobserve(e.target); } });
+  }, { threshold: 0.06 });
+  document.querySelectorAll('.animate-in').forEach(el => obs.observe(el));
+
+  // ── Nav scroll effect ────────────────────────────────────────────────────────
+  const nav = document.getElementById('main-nav');
+  if (nav) {
+    window.addEventListener('scroll', () => {
+      nav.style.background = window.scrollY > 60 ? 'rgba(20,20,20,0.95)' : '';
+      nav.style.backdropFilter = window.scrollY > 60 ? 'blur(12px)' : '';
+      nav.style.boxShadow = window.scrollY > 60 ? '0 2px 20px rgba(0,0,0,0.3)' : '';
+    }, { passive: true });
+  }
+
+  // ── Hamburger menu ───────────────────────────────────────────────────────────
+  const hamburger = document.getElementById('hamburger');
+  const mobileMenu = document.getElementById('mobile-menu');
+  if (hamburger && mobileMenu) {
+    mobileMenu.style.display = 'none';
+    hamburger.addEventListener('click', () => {
+      const open = mobileMenu.style.display !== 'none';
+      mobileMenu.style.display = open ? 'none' : 'block';
+    });
+  }
+  window.closeMobileMenu = function() { if (mobileMenu) mobileMenu.style.display = 'none'; };
+
+  // ── Hero parallax ────────────────────────────────────────────────────────────
+  const hero = document.querySelector('.hero-section, .hero, [id="hero"]');
+  if (hero) {
+    window.addEventListener('scroll', () => {
+      hero.style.backgroundPositionY = \`calc(center + \${window.scrollY * 0.3}px)\`;
+    }, { passive: true });
+  }
+
+  // ── Smooth scroll ────────────────────────────────────────────────────────────
+  document.querySelectorAll('a[href^="#"]').forEach(a => {
+    a.addEventListener('click', e => {
+      const t = document.querySelector(a.getAttribute('href'));
+      if (t) { e.preventDefault(); t.scrollIntoView({ behavior: 'smooth', block: 'start' }); window.closeMobileMenu(); }
+    });
+  });
+})();
+`.trim();
+
+function splitHtmlToFiles(rawHtml) {
+  let html = rawHtml.trim();
+  if (html.startsWith("```")) html = html.replace(/^```[^\n]*\n/, "").replace(/```\s*$/, "").trim();
+
+  // Extract <style> content
+  const styleMatch = html.match(/<style[^>]*>([\s\S]*?)<\/style>/i);
+  const css = styleMatch ? styleMatch[1].trim() : "";
+
+  // Extract inline JS — skip type="application/ld+json" and other non-JS script blocks
+  const scriptMatches = [...html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/gi)];
+  const inlineScript = scriptMatches.find(m => {
+    const attrs = m[1].toLowerCase();
+    if (attrs.includes("src=")) return false;
+    if (attrs.includes("application/ld+json")) return false;
+    if (attrs.includes("type=") && !attrs.includes("text/javascript") && !attrs.includes("module")) return false;
+    return m[2].trim().length > 50;
+  });
+  const aiJs = inlineScript ? inlineScript[2].trim() : "";
+
+  // Merge: base script always present; AI JS appended if it exists
+  const js = aiJs ? `${BASE_SCRIPT}\n\n// ── AI-generated JS ──────────────────────────────────────────────────────────\n${aiJs}` : BASE_SCRIPT;
+
+  // Build clean index.html
+  let cleanHtml = html;
+
+  if (styleMatch) {
+    cleanHtml = cleanHtml.replace(/<style[^>]*>[\s\S]*?<\/style>/i, '<link rel="stylesheet" href="style.css">');
+  }
+
+  // Inject Tailwind CDN if not already present
+  if (!cleanHtml.includes("cdn.tailwindcss.com")) {
+    cleanHtml = cleanHtml.replace(/<\/head>/i, '  <script src="https://cdn.tailwindcss.com"></script>\n</head>');
+  }
+
+  // Replace inline AI script with external ref, or inject before </body> if none
+  if (inlineScript) {
+    cleanHtml = cleanHtml.replace(inlineScript[0], '');
+  }
+  cleanHtml = cleanHtml.replace(/<\/body>/i, '  <script src="script.js" defer></script>\n</body>');
+
+  return { html: cleanHtml, css, js };
+}
+
+function writeSiteFiles(sitePath, rawHtml, imageAnalyses) {
+  fs.mkdirSync(sitePath, { recursive: true });
+
+  const { html, css, js } = splitHtmlToFiles(rawHtml);
+  fs.writeFileSync(path.join(sitePath, "index.html"), html, "utf-8");
+  if (css) fs.writeFileSync(path.join(sitePath, "style.css"), css, "utf-8");
+  fs.writeFileSync(path.join(sitePath, "script.js"), js, "utf-8"); // always written
+
+  if (imageAnalyses.length > 0) {
+    const imagesDir = path.join(sitePath, "images");
+    fs.mkdirSync(imagesDir, { recursive: true });
+    for (const img of imageAnalyses) {
+      fs.writeFileSync(path.join(imagesDir, img.filename), Buffer.from(img.data, "base64"));
+    }
+  }
+}
+
+function buildVercelFiles(rawHtml, imageAnalyses) {
+  const { html, css, js } = splitHtmlToFiles(rawHtml);
+  const files = [
+    { file: "index.html", data: Buffer.from(html, "utf-8").toString("base64"), encoding: "base64" },
+  ];
+  if (css) files.push({ file: "style.css", data: Buffer.from(css, "utf-8").toString("base64"), encoding: "base64" });
+  if (js) files.push({ file: "script.js", data: Buffer.from(js, "utf-8").toString("base64"), encoding: "base64" });
+  for (const img of imageAnalyses) {
+    files.push({ file: `images/${img.filename}`, data: img.data, encoding: "base64" });
+  }
+  return files;
+}
+
 async function getLargeModel() {
   try {
     const res = await fetch(`${OLLAMA_BASE}/api/tags`);
@@ -186,6 +316,60 @@ async function callOllama(model, systemPrompt, userPrompt, onToken) {
     }
   }
   return full;
+}
+
+// ── Claude API helpers ─────────────────────────────────────────────────────────
+
+async function callClaude(model, systemPrompt, userContent, onToken, maxTokens = 8192, extended = false) {
+  if (!anthropic) throw new Error("ANTHROPIC_API_KEY is not set.");
+  let full = "";
+  const messages = [{ role: "user", content: userContent }];
+  const streamParams = { model, max_tokens: maxTokens, messages };
+  if (systemPrompt) streamParams.system = systemPrompt;
+
+  const requestOptions = extended ? { headers: { "anthropic-beta": "output-128k-2025-02-19" } } : {};
+  const stream = anthropic.messages.stream(streamParams, requestOptions);
+  for await (const chunk of stream) {
+    if (chunk.type === "content_block_delta" && chunk.delta?.type === "text_delta") {
+      full += chunk.delta.text;
+      onToken?.(chunk.delta.text);
+    }
+  }
+  return full;
+}
+
+async function analyzeImageWithClaude(base64Image, mimeType) {
+  if (!anthropic) throw new Error("ANTHROPIC_API_KEY is not set.");
+  const content = [
+    {
+      type: "image",
+      source: { type: "base64", media_type: mimeType ?? "image/jpeg", data: base64Image },
+    },
+    {
+      type: "text",
+      text: `Analyze this event photo for a professional event/celebration website. Return ONLY valid JSON — no markdown fences, no explanations:
+{
+  "visual_description": "",
+  "subjects": [],
+  "moment_type": "candid|posed|detail|landscape|abstract",
+  "mood": "",
+  "energy_level": "low|medium|high",
+  "dominant_colors": [],
+  "lighting": "natural|artificial|golden-hour|harsh|soft",
+  "recommended_placement": "hero|gallery|sidebar|detail|background|skip",
+  "placement_reasoning": "",
+  "event_context_clues": "",
+  "guest_count_hint": "intimate|small|medium|large|unknown",
+  "design_notes": ""
+}`,
+    },
+  ];
+  const response = await anthropic.messages.create({
+    model: CLAUDE_MODEL,
+    max_tokens: 1024,
+    messages: [{ role: "user", content }],
+  });
+  return response.content[0]?.text ?? "";
 }
 
 // ── Vision model helpers ───────────────────────────────────────────────────────
@@ -449,8 +633,13 @@ async function runPipeline(session, topic, mode, name, images = []) {
   session.pass(3, "Analyzing event intelligence…");
   const pass1System = `You are an event intelligence analyst. Analyze the event details and output ONLY a valid JSON object — no markdown fences, no explanation, no extra text.${imageAnalyses.length > 0 ? " Extract color palette inspiration from the uploaded photos' dominant colors and mood." : ""}
 The JSON must have exactly these fields:
-{"event_type":"","tone":"","cultural_context":"","key_people":[],"traditions":[],"palette":["#hex1","#hex2","#hex3","#hex4"],"mood":"","visual_style":"","sections":[],"sensitivity":"","do_not_say":[],"audience":""}
-For "visual_style": describe the overall design direction in 1-2 sentences (e.g. "Elegant and romantic with warm golden tones", "Vibrant and celebratory with rich jewel tones").`;
+{"event_type":"","tone":"","cultural_context":"","key_people":[],"traditions":[],"palette":["#hex1","#hex2","#hex3","#hex4"],"mood":"","visual_style":"","sections":[],"sensitivity":"","do_not_say":[],"audience":"","date_display":"","location":"","cta_primary":{"label":"","url":"#tickets"},"schedule":[{"time":"","activity":""}]}
+Rules:
+- "visual_style": describe the overall design direction in 1-2 sentences (e.g. "Elegant and romantic with warm golden tones").
+- "date_display": a formatted date/time string for display on the page. If unknown, write "Date TBA" — NEVER leave blank or write "[Insert Date]".
+- "location": venue/city name. If unknown, write "Location TBA".
+- "cta_primary": the main call-to-action button for this event (e.g. "Get Your Tickets" for a public event, "RSVP Now" for a private one).
+- "schedule": 3-6 key moments/activities with approximate times. If exact times are unknown, use relative ones like "10:00 AM", "Noon", "2:00 PM".`;
 
   let eventBrief;
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -466,8 +655,15 @@ For "visual_style": describe the overall design direction in 1-2 sentences (e.g.
 
   // ── Pass 4 — Copywriting ─────────────────────────────────────────────────────
   session.pass(4, "Writing copy & narrative…");
-  const pass2System = `You are a warm, gifted event copywriter. You write as if you know the family personally. Never echo the user's exact words back verbatim — transform them into something beautiful and emotionally resonant. Output ONLY a valid JSON object — no markdown fences, no explanation. Fields:
-{"page_title":"","meta_description":"","hero_headline":"","hero_subheading":"","story_paragraphs":[],"pull_quote":"","sections":[{"heading":"","body":""}],"footer_note":""}`;
+  const pass2System = `You are a warm, gifted event copywriter. You write as if you know the people personally. Never echo the user's exact words back verbatim — transform them into something beautiful and emotionally resonant. Output ONLY a valid JSON object — no markdown fences, no explanation. Fields:
+{"page_title":"","meta_description":"","hero_headline":"","hero_subheading":"","story_paragraphs":[],"pull_quotes":["","",""],"cta_label":"","nav_links":[{"label":"","anchor":""}],"sections":[{"heading":"","body":"","image_hint":""}],"footer_note":""}
+Rules:
+- "story_paragraphs": 3 paragraphs, each 3-5 full sentences. Make them vivid and specific to this event.
+- "pull_quotes": 2-3 short, memorable quotes (can be from key people or evocative statements). Not placeholders.
+- "cta_label": engaging button text for the primary call-to-action (e.g. "Claim Your Spot", "Reserve My Seat", "Get Tickets").
+- "nav_links": 4-6 navigation links pointing to section anchors (e.g. [{"label":"Story","anchor":"#story"},{"label":"Gallery","anchor":"#gallery"}]).
+- "sections": 5-7 sections. Each "body" must be 3-5 full sentences — no single-sentence sections. "image_hint" describes what kind of photo would pair well with this section (e.g. "wide group shot", "close-up detail", "action moment").
+- "footer_note": a warm closing line that reflects the event's spirit.`;
   let contentDoc;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
@@ -496,73 +692,88 @@ For "visual_style": describe the overall design direction in 1-2 sentences (e.g.
 ═══ DESIGN PHILOSOPHY ═══
 Every pixel has intention. The page should feel like opening a beautiful keepsake — surprising, personal, and deeply moving. Avoid generic layouts. Create something the user will screenshot and share.
 
-═══ MANDATORY DESIGN ELEMENTS ═══
+═══ HEAD SECTION ═══
+Include ALL of these in <head>:
+1. <script src="https://cdn.tailwindcss.com"></script>  ← REQUIRED for layout utilities
+2. <link href="https://fonts.googleapis.com/css2?family=..." rel="stylesheet">  ← high-elegance serif + humanist sans
+3. <style> block for brand-specific CSS (variables, animations, hero parallax, custom components)
+Use Tailwind utility classes (grid, flex, padding, responsive variants) for layout throughout the HTML.
+Keep <style> only for things Tailwind can't do: CSS variables, keyframe animations, parallax, custom decorative elements.
 
-1. TYPOGRAPHY SYSTEM
-   • Include a Google Fonts <link> for a beautiful display font (Playfair Display, Cormorant Garamond, Italiana, or similar high-elegance serif) paired with a clean humanist sans-serif (Inter, DM Sans, or Outfit). Choose fonts that feel premium and intentional — avoid generic defaults like Arial or Times.
+═══ MANDATORY ELEMENTS ═══
+
+1. STICKY NAVIGATION BAR
+   • Fixed to top of page. Background: semi-transparent with backdrop-filter: blur(12px), darkens on scroll.
+   • Brand name (event name) on the left. Nav links on the right from content.nav_links.
+   • Each link uses smooth scroll (href="#anchor"). Active state on scroll.
+   • On mobile: hamburger icon → slide-down menu. Keep it functional.
+
+2. TYPOGRAPHY SYSTEM
+   • Google Fonts: choose a high-elegance serif (Playfair Display, Cormorant Garamond, or Italiana) + clean sans (Inter, DM Sans, or Outfit).
    • Hero headline: clamp(2.5rem, 6vw, 6rem). Display font. Letter-spacing: -0.02em.
-   • Section headings: clamp(1.5rem, 3vw, 3rem). Mix of display and sans depending on section.
-   • Body copy: clamp(0.875rem, 1.5vw, 1.1rem), line-height: 1.75, max-width: 65ch for readability.
-   • All font sizes must use clamp() so they scale fluidly — smaller on phones, larger on desktops. Never use fixed rem/px for headings.
-   • Use typographic hierarchy: oversized drop caps or decorative initials on the first story paragraph.
+   • Section headings: clamp(1.5rem, 3vw, 3rem).
+   • Body copy: clamp(0.875rem, 1.5vw, 1.1rem), line-height: 1.75, max-width: 65ch.
+   • ALL font sizes use clamp() — never fixed rem/px for headings.
 
-2. HERO SECTION — full 100vh
-   ${heroImage ? `• Use images/${heroImage.filename} as the full-bleed background image (background-size: cover, background-position: center).` : "• Create a stunning multi-stop gradient background using the palette."}
-   • Layer a gradient overlay (linear-gradient from rgba(0,0,0,0.55) to rgba(palette-color,0.4)) over the background for legibility.
-   • Hero text: white or very light, perfectly centered or left-aligned with dramatic negative space.
-   • Include a subtle animated scroll indicator at the bottom (bouncing arrow or fading dots).
-   • Animated text entrance: headline fades in + slides up, subheading follows with 200ms delay.
+3. HERO SECTION — full 100vh
+   ${heroImage ? `• Use images/${heroImage.filename} as full-bleed background (background-size: cover, background-position: center).` : "• Create a stunning multi-stop gradient background using palette colors."}
+   • Gradient overlay: use literal rgba() values (e.g. rgba(0,0,0,0.55)) — NEVER rgba(var(--color),0.4) — that is invalid CSS.
+   • Hero text: white, centered or left-aligned with dramatic negative space.
+   • Animated scroll indicator at bottom (bouncing arrow).
+   • Text entrance animation: headline fades in + slides up, subheading follows with 200ms delay.
+   • CTA button below subheading: text from content.cta_label, styled prominently (large padding, rounded, brand color, hover scale + shadow).
 
-3. COLOR SYSTEM
-   • Extract and use the palette from the event brief as CSS custom properties (--color-primary, --color-accent, etc.)
-   • Use gradients — not flat fills — for section backgrounds.
-   • Cards use glassmorphism (backdrop-filter: blur; semi-transparent background) or deep shadows.
-   • One "accent" section with an inverted dark background as a dramatic contrast break.
+4. COLOR SYSTEM
+   • Palette as CSS custom properties (--color-primary, --color-accent, etc.) computed from actual hex values.
+   • Use gradients, not flat fills. Cards use glassmorphism or deep shadows.
+   • AVOID monotonous alternating: do NOT make every other section the same "accent" class. Vary backgrounds intentionally — some white/light, some gradient, one dark, one with image.
 
-4. STORY SECTION
-   • Elegant two-column layout on desktop (text + decorative element), single-column on mobile.
-   • Oversized decorative quotation marks (5–8rem) in the accent color behind the pull quote.
-   • Story paragraphs with comfortable spacing and a subtle decorative divider (SVG or CSS).
+5. STORY SECTION
+   • Two-column desktop layout (text left, decorative right), single-column mobile.
+   • Oversized decorative quotation mark (6–8rem) in accent color.
+   • Include first pull quote from content.pull_quotes[0].
 
-5. ${hasImages && galleryImages.length > 0 ? `PHOTO GALLERY — use these images: ${galleryImages.map((img) => "images/" + img.filename).join(", ")}
-   • Responsive 4-tier grid using CSS grid with fr units ONLY — NEVER fixed pixel widths on images:
-     @media (max-width: 480px)  → 1 column: grid-template-columns: 1fr
-     @media (481px–768px)       → 2 columns: grid-template-columns: repeat(2, 1fr)
-     @media (769px–1280px)      → 3 columns masonry style
-     @media (min-width: 1281px) → 4 columns: repeat(4, 1fr)
-   • Gallery container: width: 100%; overflow: hidden. Images: width: 100%; height: auto; object-fit: cover; display: block.
-   • Each photo: border-radius: 12–16px, subtle box-shadow, hover scale(1.03) transition 200ms ease.
-   • Wrap in a dark-background section for dramatic contrast.` : "VISUAL ACCENT SECTION\n   • Create a visually rich section with a bold background color/gradient from the palette.\n   • Include decorative geometric elements using CSS (circles, lines) as background accents."}
+6. ${hasImages && galleryImages.length > 0 ? `PHOTO GALLERY — all gallery images: ${galleryImages.map((img) => "images/" + img.filename).join(", ")}
+   • Responsive masonry-style grid:
+     ≤480px → 1 col, 481–768px → 2 col, 769–1280px → 3 col, 1281px+ → 4 col
+   • Gallery container: width: 100%; overflow: hidden. Dark background section.
+   • Images: width: 100%; height: auto; object-fit: cover; border-radius: 12px; hover scale(1.03).` : "VISUAL ACCENT SECTION — create a visually rich section with a bold background/gradient and decorative CSS elements."}
 
-6. SECTIONS LAYOUT
-   • Minimum 4 distinct sections, each with a unique visual treatment.
-   • Every section must have generous padding: at minimum clamp(3rem, 8vw, 7rem) top/bottom and clamp(1.5rem, 5vw, 5rem) left/right. Never let content feel cramped against the edges.
-   • VARY section layouts — not every section gets its own full row. Mix approaches:
-     - Some sections: two columns side by side on desktop (e.g. text left, visual right) → single column on mobile.
-     - Some sections: three equal columns on desktop → two on tablet → one on mobile.
-     - Some sections: asymmetric split (e.g. 60/40) on desktop → stacked on mobile.
-     - Some sections: full-width centered single column (for pull quotes, closings, dramatic moments).
-     Use CSS Grid with responsive breakpoints for all multi-column layouts. Vary which sections are multi-column vs full-width to create rhythm.
-   • Use diagonal or wave SVG dividers between 2–3 section transitions for visual flow.
-   • Final section: a warm closing message with the footer_note, centered, on a palette-tinted background.
+7. IMAGE-PAIRED SECTIONS (CRITICAL)
+   • At least 3 content sections must use a 2-column layout: text on one side, image on the other.
+   • Use Tailwind: class="grid md:grid-cols-2 gap-8 items-center"
+   • Alternate which side the image appears on (even sections: image right; odd: image left).
+   ${hasImages && imageAnalyses.length > galleryImages.length + 1 ? `• Use these images for paired sections: ${imageAnalyses.filter(img => !["hero","background"].includes(img.analysis.recommended_placement) && !galleryImages.includes(img)).map(img => "images/" + img.filename).slice(0, 4).join(", ")}` : "• Use any remaining images not in the gallery for paired sections."}
 
-7. SCROLL ANIMATIONS (IntersectionObserver)
-   • Every section element fades in as it enters the viewport.
-   • Stagger children elements (nth-child delays: 0ms, 100ms, 200ms, etc.).
-   • Smooth scroll: html { scroll-behavior: smooth }.
+8. SECTIONS LAYOUT
+   • 5-7 distinct content sections, each with a unique visual treatment.
+   • Generous padding: clamp(4rem, 8vw, 7rem) top/bottom, clamp(1.5rem, 5vw, 4rem) left/right.
+   • VARY layouts: 2-col, 3-col cards, asymmetric split, full-width. Never all the same.
+   • Use wave or diagonal SVG dividers between 2-3 section transitions.
+   • Include a schedule/timeline section if content.schedule has items.
+   • Include pull quotes from content.pull_quotes in their own full-width sections.
+   • Final section: warm closing with footer_note on a palette-tinted background + prominent CTA button.
 
-8. DETAILS & MICRO-INTERACTIONS
-   • Subtle parallax on the hero background (JavaScript or CSS transform on scroll).
-   • On hover: links and buttons animate (underline grow, background shift).
-   • Footer: minimal, elegant — event name + date + footer_note.
+9. SCROLL ANIMATIONS (IntersectionObserver)
+   • CRITICAL: Set initial state in CSS: .animate-in { opacity: 0; transform: translateY(24px); transition: opacity 0.6s ease, transform 0.6s ease; }
+   • When element enters viewport, JS adds class "visible": .animate-in.visible { opacity: 1; transform: translateY(0); }
+   • Apply .animate-in to every section, heading, paragraph, card, and image.
+   • Stagger siblings with nth-child delays (0ms, 100ms, 200ms, 300ms).
+   • html { scroll-behavior: smooth }
+
+10. DETAILS & MICRO-INTERACTIONS
+    • Parallax on hero background (JS scroll event, backgroundPositionY).
+    • Buttons/links: hover = color shift + subtle shadow.
+    • Footer: event name, date_display from eventBrief, footer_note.
 
 ═══ TECHNICAL REQUIREMENTS ═══
-• Self-contained: all CSS in <style>, all JS in <script> before </body>.
-• Google Fonts via <link> is the ONLY external resource allowed.
-• Fluid responsive — mobile-first. ZERO horizontal scroll on any screen size. Add overflow-x: hidden to body and all image/gallery containers.
-• 4 responsive breakpoints required: ≤480px (small phones), 481–768px (medium phones/tablets), 769–1280px (laptops), 1281px+ (large/high-res screens). Use clamp() for fluid font sizes.
-• All images: width: 100%; max-width: 100%; height: auto; object-fit: cover. NEVER set a fixed pixel width on any image.
-• All copy from the content document must appear verbatim in the final page.${imagePlacementBlock ? "\n" + imagePlacementBlock : ""}`;
+• Tailwind CDN in <head> + Google Fonts link + custom <style> for brand CSS.
+• All JS in one <script> block before </body>.
+• ZERO horizontal scroll. overflow-x: hidden on body.
+• All images: width: 100%; height: auto; object-fit: cover. NEVER fixed px widths.
+• NO placeholder text: if date is unknown use "Date TBA", never "[Insert Date]" or "[...]".
+• Alt text on every <img> tag — use the image's visual description or event context.
+${imagePlacementBlock ? `USE ALL PROVIDED IMAGES — every image must appear somewhere in the page:\n${imagePlacementBlock}` : ""}`;
 
   const rawHtml = await callOllama(
     BUILDER_MODEL,
@@ -579,24 +790,26 @@ Every pixel has intention. The page should feel like opening a beautiful keepsak
   session.pass(6, "Reviewing & refining…");
   const pass4System = `You are a lead designer and senior developer doing a final quality pass on a premium event page. Your job: make it stunning. Output ONLY the full corrected HTML — no markdown, no explanation.
 
-REVIEW CHECKLIST:
-□ Typography: Are display fonts loaded via Google Fonts? Are fonts high-quality and intentional (not generic defaults)? Is the type hierarchy dramatic and clear? Do ALL font sizes use clamp() for fluid scaling?
-□ Font size on mobile: Are headings and body text noticeably smaller on phones vs desktop? clamp() is mandatory — no fixed rem/px for headings.
-□ Hero: Is it full-viewport with compelling background + text overlay? Does text animate on load?
-□ Color: Are palette colors used as CSS variables with gradients (not flat fills)?
-□ Padding: Does every section have generous breathing room — clamp(3rem, 8vw, 7rem) top/bottom? Content should never feel cramped.
-□ Sections layout: Is there a VARIETY of layouts? Some sections should be multi-column (2-col, 3-col, or asymmetric split) side by side on desktop, collapsing to single column on mobile. Not every section should be full-width single column — mix it up intentionally.
-□ Sections: Does each section have a visually distinct treatment? Are there wave/diagonal dividers?
-□ Gallery: ${hasImages && galleryImages.length > 0 ? `Do images [${galleryImages.map((img) => "images/" + img.filename).join(", ")}] appear in an asymmetric masonry grid?` : "Is there a visually rich accent section?"}
-□ Animations: Do elements fade+slide in on scroll via IntersectionObserver?
-□ Pull quote: Is there an oversized decorative quotation mark? Is all copy from the content doc present?
-□ Overflow: Does body have overflow-x: hidden? Do all image/gallery containers have overflow: hidden and width: 100%? Are image widths using fr/% units with NO fixed px widths?
-□ Responsive: Are all 4 breakpoints covered? (≤480px → 1-col, 481–768px → 2-col, 769–1280px → 3-col, 1281px+ → 4-col). Does the page scroll cleanly on a 375px-wide phone?
-□ Mobile: Is it fully responsive with fluid typography (clamp())?
-□ Polish: Remove any Lorem ipsum, placeholder text, or generic content. Verify all copy is verbatim.
-${hasImages ? `□ Images: Are all images (${imageAnalyses.map((img) => "images/" + img.filename).join(", ")}) correctly referenced as relative paths?` : ""}
+REVIEW CHECKLIST — fix every item that fails:
 
-Fix ALL issues found. If the page is already excellent, return it unchanged.`;
+□ Nav bar: Is there a sticky navigation bar at the top with working anchor links and a CTA button?
+□ CTA button: Is there at least one prominent call-to-action button in the hero? Is it styled (not a plain link)?
+□ Tailwind CDN: Is <script src="https://cdn.tailwindcss.com"></script> in <head>?
+□ Typography: Google Fonts loaded? High-quality serif + sans? Dramatic hierarchy? All sizes use clamp()?
+□ Hero: Full 100vh? Compelling background + text overlay? Animated text entrance? Scroll indicator?
+□ Gradient overlay bug: Does the hero use literal rgba(0,0,0,0.55) values? rgba(var(--color),0.4) is INVALID CSS — replace with literal values.
+□ Animation initial state: Do animated elements have opacity: 0 set in CSS BEFORE JS adds the "visible" class? If .animate-in elements start visible, the animation is broken — fix it.
+□ Color variety: Do sections have varied backgrounds? NOT every other section the same "accent" color — fix monotonous alternating patterns.
+□ Layout variety: Are there at least 3 sections with 2-column side-by-side layouts (text + image)?
+□ Section depth: Does each section body have at least 3 sentences? No stub sections.
+□ Gallery: ${hasImages && galleryImages.length > 0 ? `Do images [${galleryImages.map((img) => "images/" + img.filename).join(", ")}] appear in a dark-background masonry grid?` : "Is there a visually rich accent section?"}
+□ Placeholders: Zero instances of [Insert Date], [TBD], lorem ipsum, or generic placeholder text. Use "Date TBA" if date is unknown.
+□ Image alt text: Every <img> has a descriptive alt attribute (not empty, not filename).
+□ Overflow: body has overflow-x: hidden? All image containers have overflow: hidden; width: 100%?
+□ Responsive: 4 breakpoints covered? Scrolls cleanly on 375px phone?
+${hasImages ? `□ All images used: Every image (${imageAnalyses.map((img) => "images/" + img.filename).join(", ")}) appears somewhere in the page?` : ""}
+
+Fix ALL issues. If already excellent, return unchanged.`;
 
   const refinedRaw = await callOllama(
     BUILDER_MODEL,
@@ -622,16 +835,7 @@ Fix ALL issues found. If the page is already excellent, return it unchanged.`;
       throw new Error(`A test deployment named "${projectName}" already exists. Delete it first.`);
     }
     const sitePath = path.join(TEST_SITES_DIR, projectName);
-    fs.mkdirSync(sitePath, { recursive: true });
-    fs.writeFileSync(path.join(sitePath, "index.html"), refined, "utf-8");
-
-    if (imageAnalyses.length > 0) {
-      const imagesDir = path.join(sitePath, "images");
-      fs.mkdirSync(imagesDir, { recursive: true });
-      for (const img of imageAnalyses) {
-        fs.writeFileSync(path.join(imagesDir, img.filename), Buffer.from(img.data, "base64"));
-      }
-    }
+    writeSiteFiles(sitePath, refined, imageAnalyses);
 
     const port = await nextAvailablePort(registry);
     const pid = startTestServer(sitePath, port);
@@ -644,14 +848,7 @@ Fix ALL issues found. If the page is already excellent, return it unchanged.`;
     session.done({ mode: "test", name: projectName, previewUrl: `/preview/${projectName}/` });
   } else {
     session.log("Creating Vercel deployment…");
-    const files = [
-      { file: "index.html", data: Buffer.from(refined, "utf-8").toString("base64"), encoding: "base64" },
-      ...imageAnalyses.map((img) => ({
-        file: `images/${img.filename}`,
-        data: img.data,
-        encoding: "base64",
-      })),
-    ];
+    const files = buildVercelFiles(refined, imageAnalyses);
     const deployment = await createDeployment(projectName, files);
     session.log(`Deployment ID: ${deployment.id} — State: ${deployment.readyState ?? deployment.state}`);
     session.log("Waiting for deployment to become READY…");
@@ -679,14 +876,25 @@ async function runPush(session, name) {
   const site = registry.sites.find((s) => s.name === name);
   if (!site) throw new Error(`Test site "${name}" not found`);
 
-  const htmlPath = path.join(TEST_SITES_DIR, site.name, "index.html");
-  if (!fs.existsSync(htmlPath)) throw new Error(`Site files not found for "${name}"`);
-
   // n=3 triggers terminal mode on the client (n<=2 is chat/Q&A mode)
   session.pass(3, `Pushing "${site.name}" to Vercel production…`);
 
-  const html = fs.readFileSync(htmlPath, "utf-8");
-  const files = [{ file: "index.html", data: Buffer.from(html, "utf-8").toString("base64"), encoding: "base64" }];
+  const sitePath = path.join(TEST_SITES_DIR, site.name);
+  const files = [];
+  for (const filename of ["index.html", "style.css", "script.js"]) {
+    const fp = path.join(sitePath, filename);
+    if (fs.existsSync(fp)) {
+      files.push({ file: filename, data: Buffer.from(fs.readFileSync(fp, "utf-8"), "utf-8").toString("base64"), encoding: "base64" });
+    }
+  }
+  const imagesDir = path.join(sitePath, "images");
+  if (fs.existsSync(imagesDir)) {
+    for (const img of fs.readdirSync(imagesDir)) {
+      const imgData = fs.readFileSync(path.join(imagesDir, img)).toString("base64");
+      files.push({ file: `images/${img}`, data: imgData, encoding: "base64" });
+    }
+  }
+  if (!files.some(f => f.file === "index.html")) throw new Error(`Site files not found for "${name}"`);
 
   session.log("Creating Vercel deployment…");
   const deployment = await createDeployment(site.name, files);
@@ -706,6 +914,343 @@ async function runPush(session, name) {
       throw new Error(`Deployment ${info.readyState.toLowerCase()}: ${info.errorMessage ?? "unknown"}`);
     }
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+  }
+}
+
+// ── Claude API pipeline ────────────────────────────────────────────────────────
+
+async function runPipelineClaude(session, topic, mode, name, images = []) {
+  if (!anthropic) {
+    session.error("Claude API is not available — ANTHROPIC_API_KEY is not set in .env");
+    return;
+  }
+  if (session.aborted) return;
+  const genStart = new Date();
+  session.log(`Claude API generation started at ${genStart.toLocaleTimeString()}.`);
+
+  // ── Pre-phase: Analyze images with Claude Vision ────────────────────────────
+  let imageAnalyses = [];
+  if (images.length > 0) {
+    const normalized = [];
+    for (const img of images) {
+      try { normalized.push(await normalizeImage(img)); }
+      catch (err) { session.log(`Skipping ${img.filename}: ${err.message}`); }
+    }
+    images = normalized;
+
+    session.log(`Claude Vision: analyzing ${images.length} photo${images.length > 1 ? "s" : ""}…`);
+    session.send({ type: "image-analysis-start", total: images.length });
+
+    for (let i = 0; i < images.length; i++) {
+      if (session.aborted) return;
+      const img = images[i];
+      session.send({ type: "photo-analyzing", current: i + 1, total: images.length, filename: img.filename });
+
+      let analysis = null;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const raw = await analyzeImageWithClaude(img.data, img.mimeType);
+          try { analysis = safeParseJSON(raw); } catch { /* retry */ }
+          if (analysis) break;
+        } catch (err) {
+          if (attempt === 2) session.log(`Could not analyze ${img.filename}: ${err.message}`);
+        }
+      }
+      const finalAnalysis = analysis ?? {
+        visual_description: img.filename,
+        recommended_placement: "gallery",
+        mood: "celebratory",
+        dominant_colors: [],
+        design_notes: "",
+      };
+      imageAnalyses.push({ filename: img.filename, data: img.data, mimeType: img.mimeType, analysis: finalAnalysis });
+      session.send({ type: "photo-analyzed", index: i, filename: img.filename, analysis: finalAnalysis });
+    }
+    session.send({ type: "image-analysis-done", count: imageAnalyses.length, skipped: false });
+    session.log(`${imageAnalyses.length} photo${imageAnalyses.length > 1 ? "s" : ""} analyzed — starting generation…`);
+  }
+
+  const imageContextBlock = imageAnalyses.length > 0
+    ? `\n\nUploaded photos (${imageAnalyses.length} image${imageAnalyses.length > 1 ? "s" : ""}):\n` +
+      imageAnalyses.map((img, i) =>
+        `Photo ${i + 1} — "${img.filename}"\n` +
+        `  Description: ${img.analysis.visual_description ?? "N/A"}\n` +
+        `  Mood: ${img.analysis.mood ?? "N/A"} | Energy: ${img.analysis.energy_level ?? "N/A"}\n` +
+        `  Colors: ${(img.analysis.dominant_colors ?? []).join(", ") || "N/A"}\n` +
+        `  Recommended placement: ${img.analysis.recommended_placement ?? "gallery"}\n` +
+        `  Design notes: ${img.analysis.design_notes ?? "N/A"}`
+      ).join("\n\n")
+    : "";
+
+  const imagePlacementBlock = imageAnalyses.length > 0
+    ? `\n\nImage assets (use as src="images/filename"):\n` +
+      imageAnalyses.map((img) =>
+        `images/${img.filename} → placement: ${img.analysis.recommended_placement ?? "gallery"}, mood: ${img.analysis.mood ?? "N/A"}, colors: ${(img.analysis.dominant_colors ?? []).join(", ") || "N/A"}, notes: ${img.analysis.design_notes ?? "N/A"}`
+      ).join("\n") +
+      `\n\nYou MUST use every image somewhere in the page. Reference as <img src="images/filename.ext" alt="..."> or as CSS background-image. Do NOT base64-embed.`
+    : "";
+
+  // ── Pass 1 — Clarification round 1 ─────────────────────────────────────────
+  session.pass(1, "Generating clarification questions…");
+  const r1Raw = await callClaude(
+    CLAUDE_MODEL,
+    `You are a warm, caring event page creator. Ask 4-5 specific, genuinely curious follow-up questions to build a complete, personal picture of the event. Never ask about anything already mentioned. Cover: who's being honored, the atmosphere they're going for, key moments to capture, any traditions or cultural elements, and the one detail that makes this event uniquely theirs. Sound like a thoughtful friend, not a form.`,
+    `Create an event page for:\n\n"${topic}"\n\nAsk 4-5 warm, specific follow-up questions.`,
+    (t) => session.stream(t)
+  );
+  if (session.aborted) return;
+  session.question(r1Raw.trim());
+  const r1Answer = await session.waitForAnswer();
+  if (session.aborted || r1Answer === null) return;
+
+  // ── Pass 2 — Clarification round 2 ─────────────────────────────────────────
+  session.pass(2, "Checking if deeper details are needed…");
+  const r2Raw = await callClaude(
+    CLAUDE_MODEL,
+    `You are a warm event page creator. Given the description and answers, decide: do you need 1-2 deeper questions about emotional moments, specific people, or sensory details that would make the page truly unforgettable? If you have enough, respond with exactly one word: SKIP`,
+    `Original event:\n"${topic}"\n\nRound 1 answers:\n${r1Answer}\n\nSKIP or ask 1-2 deeper questions.`,
+    (t) => session.stream(t)
+  );
+  if (session.aborted) return;
+
+  let r2Answer = "";
+  if (r2Raw.trim().toUpperCase().startsWith("SKIP")) {
+    session.log("I have everything I need — building your page now…");
+  } else {
+    session.question(r2Raw.trim());
+    r2Answer = await session.waitForAnswer();
+    if (session.aborted || r2Answer === null) return;
+  }
+
+  const fullContext = [
+    `Original event: "${topic}"`,
+    `Round 1 answers: ${r1Answer}`,
+    r2Answer ? `Round 2 answers: ${r2Answer}` : "",
+    imageContextBlock,
+  ].filter(Boolean).join("\n");
+
+  // ── Pass 3 — Brand Identity Brief ──────────────────────────────────────────
+  session.pass(3, "Creating brand identity brief…");
+  const brandSystem = `You are a senior creative director at a premium design agency. Given an event description, produce a detailed brand identity brief that will guide all design and copy decisions. Output ONLY valid JSON — no markdown fences, no explanation.
+{
+  "event_type": "",
+  "tone": "",
+  "cultural_context": "",
+  "key_people": [],
+  "traditions": [],
+  "palette": ["#hex1", "#hex2", "#hex3", "#hex4"],
+  "mood": "",
+  "visual_theme_name": "",
+  "visual_theme_description": "",
+  "typography_rationale": "",
+  "color_psychology": "",
+  "layout_philosophy": "",
+  "section_types": [],
+  "emotional_core": "",
+  "do_not_say": [],
+  "audience": "",
+  "date_display": "",
+  "location": "",
+  "cta_primary": { "label": "", "url": "#tickets" },
+  "schedule": [{ "time": "", "activity": "" }],
+  "sensitivity": ""
+}
+Rules:
+- "visual_theme_name": a poetic 2-3 word name for this event's design theme (e.g. "Golden Homecoming", "Wild Roots", "Urban Bloom").
+- "visual_theme_description": 2-3 sentences describing how the theme looks, feels, and what it communicates.
+- "typography_rationale": which font pairing to use and why it fits this specific event.
+- "color_psychology": how each palette color will be used and what emotion it evokes.
+- "layout_philosophy": the overall structural approach (e.g. "editorial magazine-style", "intimate journal", "festival poster energy").
+- "emotional_core": the single most important feeling the page must evoke.
+- "date_display": formatted date string. Use "Date TBA" if unknown — NEVER "[Insert Date]".
+- "schedule": 4-6 key moments/activities with times.${imageAnalyses.length > 0 ? " Derive palette from the uploaded photo colors." : ""}`;
+
+  let eventBrief;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      eventBrief = safeParseJSON(await callClaude(CLAUDE_MODEL, brandSystem, fullContext, (t) => session.stream(t)));
+      if (eventBrief) break;
+    } catch {
+      if (attempt === 2) throw new Error("Failed to parse brand identity brief");
+    }
+  }
+  if (session.aborted) return;
+
+  // ── Pass 4 — Copywriting ────────────────────────────────────────────────────
+  session.pass(4, "Writing copy & narrative…");
+  const copySystem = `You are an award-winning event copywriter with a gift for making people feel something. You write with warmth, specificity, and poetry — never generic, never corporate. Transform raw event details into copy that makes people want to be there. Output ONLY valid JSON — no markdown fences, no explanation.
+{
+  "page_title": "",
+  "meta_description": "",
+  "og_title": "",
+  "og_description": "",
+  "hero_headline": "",
+  "hero_subheading": "",
+  "story_paragraphs": [],
+  "pull_quotes": [],
+  "cta_label": "",
+  "nav_links": [{ "label": "", "anchor": "" }],
+  "sections": [{ "heading": "", "body": "", "image_hint": "" }],
+  "schedule_intro": "",
+  "footer_note": ""
+}
+Rules:
+- "story_paragraphs": exactly 3 paragraphs, each 4-6 full sentences. Vivid, specific, emotionally resonant. Do not summarize — transport the reader.
+- "pull_quotes": 3 short, memorable statements (can be attributed to key people or written as event poetry). Make them quotable.
+- "cta_label": irresistible button text (e.g. "Save My Spot", "I'm In", "Reserve My Seat").
+- "nav_links": 5-6 section navigation links.
+- "sections": 6-8 sections. Each "body" is 4-6 full sentences. "image_hint" describes the ideal photo type for this section.
+- "og_title" and "og_description": optimized for social sharing (Twitter/Facebook preview).
+- "footer_note": a single warm, memorable closing line — something the host would say at the end of the night.`;
+
+  let contentDoc;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      contentDoc = safeParseJSON(await callClaude(
+        CLAUDE_MODEL,
+        copySystem,
+        `Brand identity brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nFull context:\n${fullContext}`,
+        (t) => session.stream(t)
+      ));
+      if (contentDoc) break;
+    } catch {
+      if (attempt === 2) throw new Error("Failed to parse content document");
+    }
+  }
+  if (session.aborted) return;
+
+  // ── Pass 5 — Build HTML ─────────────────────────────────────────────────────
+  session.pass(5, "Building the page…");
+
+  const hasImages = imageAnalyses.length > 0;
+  const heroImage = imageAnalyses.find((img) => img.analysis.recommended_placement === "hero")
+    ?? imageAnalyses.find((img) => img.analysis.recommended_placement === "background")
+    ?? (hasImages ? imageAnalyses[0] : null);
+  const galleryImages = imageAnalyses.filter((img) =>
+    ["gallery", "detail", "sidebar"].includes(img.analysis.recommended_placement)
+  );
+
+  const claudeHtmlSystem = `You are a world-class frontend developer and visual designer. Your job: create a breathtaking event page that feels like it was made by a premium design studio. This page must be beautiful, emotional, and functional. Output ONLY a single complete index.html — no markdown fences, nothing before <!DOCTYPE or after </html>.
+
+═══ CREATIVE BRIEF ═══
+Visual theme: ${eventBrief.visual_theme_name ?? ""} — ${eventBrief.visual_theme_description ?? ""}
+Emotional core: ${eventBrief.emotional_core ?? ""}
+Layout philosophy: ${eventBrief.layout_philosophy ?? ""}
+Typography: ${eventBrief.typography_rationale ?? ""}
+Color psychology: ${eventBrief.color_psychology ?? ""}
+
+Let these guide every decision. Don't just follow a checklist — create something that embodies this theme.
+
+═══ HEAD ═══
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=..."> (choose fonts matching typography_rationale)
+<style> (only for: CSS custom properties, keyframe animations, hero parallax, custom decorative elements)
+Open Graph meta tags: og:title, og:description, og:image placeholder.
+
+Use Tailwind utility classes for all layout, spacing, grid, and flex. Keep <style> minimal.
+
+═══ STICKY NAV ═══
+Position: fixed top-0, full width. Backdrop blur + semi-transparent dark bg. Brand name left, nav links right.
+Nav links from content.nav_links. Include a CTA button in the nav (content.cta_label).
+Mobile: hamburger → slide-down menu (functional JS).
+JS: add scrolled class on scroll to deepen background.
+
+═══ HERO (100vh) ═══
+${heroImage ? `Background: images/${heroImage.filename} (background-size: cover, background-position: center).` : "Background: dramatic multi-stop gradient using palette colors."}
+Overlay: linear-gradient with literal rgba() values — e.g. rgba(0,0,0,0.6) — NEVER rgba(var(--x), 0.4).
+Content: hero_headline (huge, display font), hero_subheading, then a CTA button (cta_label, styled prominently).
+Animations: headline fades+slides up, subheading follows (200ms delay), button follows (400ms delay).
+Scroll indicator: bouncing arrow at bottom.
+
+═══ SECTIONS ═══
+Build all sections from content.sections. Each section needs:
+1. Varied background: rotate through — white, light gradient, dark, image-backed, palette-tinted. NEVER monotonous alternating.
+2. Varied layout: at least 3 sections use 2-column grid (text + image). Alternate image position.
+3. Wave or diagonal SVG dividers between major section transitions (2-3 of them).
+4. Pull quotes from content.pull_quotes placed naturally as full-width breaks between sections.
+5. Include a Schedule/Timeline section (use eventBrief.schedule) with styled time entries.
+
+Image-paired sections — use Tailwind "grid md:grid-cols-2 gap-12 items-center":
+${hasImages && imageAnalyses.length > 1 ? imageAnalyses.slice(1, Math.min(5, imageAnalyses.length)).map((img, i) => `  Section ${i+1}: images/${img.filename}`).join("\n") : "  Use background images from the provided set."}
+
+═══ GALLERY ═══
+${hasImages && galleryImages.length > 0 ? `Images: ${galleryImages.map(img => "images/" + img.filename).join(", ")}
+Dark-background section. CSS grid masonry layout:
+≤480px: 1 col | 481-768px: 2 col | 769-1280px: 3 col | 1281px+: 4 col
+Images: width: 100%; object-fit: cover; border-radius: 16px; hover scale(1.04) 200ms ease.` : "Create a visually rich decorative section with CSS patterns and palette colors."}
+
+═══ SCROLL ANIMATIONS ═══
+CSS initial state (REQUIRED — without this, animation is broken):
+.animate-in { opacity: 0; transform: translateY(28px); transition: opacity 0.7s ease, transform 0.7s ease; }
+.animate-in.visible { opacity: 1; transform: translateY(0); }
+Apply .animate-in to every section, heading, paragraph, image, and card.
+IntersectionObserver adds "visible" when element enters viewport. Stagger nth-child delays.
+
+═══ TECHNICAL ═══
+• All CSS in <style> for brand rules; Tailwind for layout.
+• All JS in one <script> before </body>.
+• overflow-x: hidden on body.
+• All images: width: 100%; height: auto; object-fit: cover. No fixed pixel widths.
+• ALL images must appear somewhere in the page.
+• Alt text on every <img> (descriptive, not filename).
+• NO placeholder text — use "Date TBA" for unknown dates, never "[Insert Date]".
+• JSON-LD structured data: <script type="application/ld+json">{"@type":"Event",...}</script>
+${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}`;
+
+  const rawHtml = await callClaude(
+    CLAUDE_MODEL,
+    claudeHtmlSystem,
+    `Brand brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContent:\n${JSON.stringify(contentDoc, null, 2)}`,
+    (t) => session.stream(t),
+    48000,
+    true
+  );
+  if (session.aborted) return;
+
+  let html = rawHtml.trim();
+  if (html.startsWith("```")) html = html.replace(/^```[^\n]*\n/, "").replace(/```\s*$/, "").trim();
+
+  const projectName = sanitizeName(name);
+
+  if (mode === "test") {
+    const registry = loadRegistry();
+    if (registry.sites.some((s) => s.name === projectName)) {
+      throw new Error(`A test deployment named "${projectName}" already exists. Delete it first.`);
+    }
+    const sitePath = path.join(TEST_SITES_DIR, projectName);
+    writeSiteFiles(sitePath, html, imageAnalyses);
+
+    const port = await nextAvailablePort(registry);
+    const pid = startTestServer(sitePath, port);
+    registry.sites.push({ name: projectName, port, pid, createdAt: new Date().toISOString() });
+    saveRegistry(registry);
+    await new Promise((r) => setTimeout(r, 600));
+
+    const genEnd = new Date();
+    session.log(`Claude generation completed at ${genEnd.toLocaleTimeString()} (${((genEnd - genStart) / 1000).toFixed(1)}s total).`);
+    session.done({ mode: "test", name: projectName, previewUrl: `/preview/${projectName}/` });
+  } else {
+    session.log("Creating Vercel deployment…");
+    const files = buildVercelFiles(html, imageAnalyses);
+    const deployment = await createDeployment(projectName, files);
+    session.log(`Deployment ID: ${deployment.id} — State: ${deployment.readyState ?? deployment.state}`);
+    session.log("Waiting for deployment to become READY…");
+
+    while (true) {
+      if (session.aborted) return;
+      const info = await getDeploymentStatus(deployment.id);
+      session.status(info.readyState);
+      if (info.readyState === "READY") {
+        const genEnd = new Date();
+        session.log(`Claude generation completed at ${genEnd.toLocaleTimeString()} (${((genEnd - genStart) / 1000).toFixed(1)}s total).`);
+        session.done({ mode: "production", url: `https://${info.url}` });
+        return;
+      }
+      if (info.readyState === "ERROR" || info.readyState === "CANCELED") {
+        throw new Error(`Deployment ${info.readyState.toLowerCase()}: ${info.errorMessage ?? "unknown"}`);
+      }
+      await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+    }
   }
 }
 
@@ -731,6 +1276,11 @@ app.delete("/api/deployments/:id", async (req, res) => {
     await deleteDeployment(req.params.id, info?.url);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Capabilities
+app.get("/api/capabilities", (req, res) => {
+  res.json({ claudeAvailable: !!anthropic });
 });
 
 // Test sites
@@ -804,6 +1354,9 @@ wss.on("connection", (ws) => {
   console.log("[WS] client connected");
   const session = new Session(ws);
 
+  // Tell client what providers are available
+  session.send({ type: "capabilities", claudeAvailable: !!anthropic });
+
   ws.on("message", (raw) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
@@ -820,10 +1373,11 @@ wss.on("connection", (ws) => {
     }
 
     if (msg.type === "generate") {
-      const { topic, name, mode, images = [] } = msg;
+      const { topic, name, mode, provider = "local", images = [] } = msg;
       if (!topic?.trim() || !name?.trim()) return session.error("Topic and name are required.");
       session.busy = true;
-      runPipeline(session, topic.trim(), mode, name.trim(), images)
+      const pipeline = provider === "claude" ? runPipelineClaude : runPipeline;
+      pipeline(session, topic.trim(), mode, name.trim(), images)
         .catch((e) => { console.error("[WS] pipeline error:", e); session.error(e.message); });
     }
 

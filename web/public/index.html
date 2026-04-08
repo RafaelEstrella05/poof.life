@@ -834,6 +834,19 @@ textarea.form-control:focus, input.form-control:focus {
             </label>
           </div>
         </div>
+        <div class="form-group">
+          <label class="form-label">AI provider</label>
+          <div class="radio-group">
+            <label class="radio-label selected" id="radio-local-label">
+              <input type="radio" name="ai-provider" value="local" id="radio-local" checked onchange="onProviderChange()"> Local AI (Ollama)
+            </label>
+            <label class="radio-label" id="radio-claude-label" title="Requires ANTHROPIC_API_KEY in server .env">
+              <input type="radio" name="ai-provider" value="claude" id="radio-claude" onchange="onProviderChange()"> Claude API ✦
+            </label>
+          </div>
+          <div class="form-hint" id="claude-hint" style="display:none;color:var(--accent)">Claude API is ready — expect significantly richer, more professional output.</div>
+          <div class="form-hint" id="claude-unavailable-hint" style="display:none;color:var(--warn)">Claude API not available — set ANTHROPIC_API_KEY in server .env to enable.</div>
+        </div>
         <!-- Photo upload (optional) -->
         <div class="photo-upload-section">
           <div class="photo-upload-header">
@@ -991,6 +1004,9 @@ function showView(name) {
 
 // Auto-activate correct nav on load
 document.getElementById('nav-generate').classList.add('active');
+
+// Check Claude API availability on page load
+fetch('/api/capabilities').then(r => r.json()).then(applyCapabilities).catch(() => {});
 
 // ── Toast ──────────────────────────────────────────────────────────────────────
 function toast(msg, type = 'success') {
@@ -1194,11 +1210,46 @@ function onModeChange() {
   document.getElementById('radio-prod-label').classList.toggle('selected', val === 'production');
 }
 
+// ── Provider radio ─────────────────────────────────────────────────────────────
+let claudeAvailable = false;
+
+function onProviderChange() {
+  const val = document.querySelector('input[name="ai-provider"]:checked').value;
+  document.getElementById('radio-local-label').classList.toggle('selected', val === 'local');
+  document.getElementById('radio-claude-label').classList.toggle('selected', val === 'claude');
+  document.getElementById('claude-hint').style.display = (val === 'claude' && claudeAvailable) ? '' : 'none';
+  if (val === 'claude' && !claudeAvailable) {
+    document.getElementById('claude-unavailable-hint').style.display = '';
+    document.querySelector('input[name="ai-provider"][value="local"]').checked = true;
+    document.getElementById('radio-local-label').classList.add('selected');
+    document.getElementById('radio-claude-label').classList.remove('selected');
+    document.getElementById('claude-unavailable-hint').style.display = '';
+  } else {
+    document.getElementById('claude-unavailable-hint').style.display = 'none';
+  }
+}
+
+function applyCapabilities(caps) {
+  claudeAvailable = !!caps.claudeAvailable;
+  const claudeLabel = document.getElementById('radio-claude-label');
+  const claudeInput = document.getElementById('radio-claude');
+  if (!claudeAvailable) {
+    claudeInput.disabled = true;
+    claudeLabel.style.opacity = '0.45';
+    claudeLabel.title = 'Claude API not available — set ANTHROPIC_API_KEY in server .env';
+  } else {
+    claudeInput.disabled = false;
+    claudeLabel.style.opacity = '';
+    claudeLabel.title = 'Use Claude API for dramatically better output quality';
+  }
+}
+
 // ── Generate flow ──────────────────────────────────────────────────────────────
 function startGenerate() {
   const topic = document.getElementById('g-topic').value.trim();
   const name = document.getElementById('g-name').value.trim();
   const mode = document.querySelector('input[name="deploy-mode"]:checked').value;
+  const provider = document.querySelector('input[name="ai-provider"]:checked')?.value ?? 'local';
 
   if (!topic) { toast('Please describe the event', 'error'); return; }
   if (!name) { toast('Please enter a project name', 'error'); return; }
@@ -1208,7 +1259,7 @@ function startGenerate() {
 
   // Include uploaded images (send as base64 without data URL prefix — server saves them)
   const images = uploadedImages.map(({ filename, data, mimeType }) => ({ filename, data, mimeType }));
-  connectWS({ type: 'generate', topic, name, mode, images });
+  connectWS({ type: 'generate', topic, name, mode, provider, images });
 }
 
 function startPushViaWS(name) {
@@ -1285,6 +1336,7 @@ function connectWS(initMsg) {
 
 function handleWsMessage(msg) {
   switch (msg.type) {
+    case 'capabilities':   applyCapabilities(msg); break;
     case 'pass':          onPass(msg.n, msg.label); break;
     case 'stream':        onStream(msg.text); break;
     case 'question':      onQuestion(msg.text); break;
