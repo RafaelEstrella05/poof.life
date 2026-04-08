@@ -338,6 +338,21 @@ async function callClaude(model, systemPrompt, userContent, onToken, maxTokens =
   return full;
 }
 
+async function callClaudeMessages(model, systemPrompt, messages, onToken, maxTokens = 4096) {
+  if (!anthropic) throw new Error("ANTHROPIC_API_KEY is not set.");
+  let full = "";
+  const streamParams = { model, max_tokens: maxTokens, messages };
+  if (systemPrompt) streamParams.system = systemPrompt;
+  const stream = anthropic.messages.stream(streamParams);
+  for await (const chunk of stream) {
+    if (chunk.type === "content_block_delta" && chunk.delta?.type === "text_delta") {
+      full += chunk.delta.text;
+      onToken?.(chunk.delta.text);
+    }
+  }
+  return full;
+}
+
 async function analyzeImageWithClaude(base64Image, mimeType) {
   if (!anthropic) throw new Error("ANTHROPIC_API_KEY is not set.");
   const content = [
@@ -473,11 +488,20 @@ class Session {
   constructor(ws) {
     this.ws = ws;
     this._resolve = null;
+    this._euResolve = null;
     this.aborted = false;
     this.busy = false;
+    // EU state
+    this.euHistory = [];
+    this.euImageAnalyses = [];
+    this.euSiteName = null;
+    this.euContext = null;
+    this.euRawHtml = null;
+    this.euBrandBrief = null;
     ws.on("close", () => {
       this.aborted = true;
       if (this._resolve) { this._resolve(null); this._resolve = null; }
+      if (this._euResolve) { this._euResolve(null); this._euResolve = null; }
     });
   }
 
@@ -492,11 +516,27 @@ class Session {
   done(payload)      { this.send({ type: "done", ...payload }); this.busy = false; }
   error(msg)         { this.send({ type: "error", message: msg }); this.busy = false; }
 
+  // EU-specific helpers
+  euQuestion(q)       { this.send({ type: "eu-question", question: q }); }
+  euAnalyzing(done, total) { this.send({ type: "eu-analyzing", done, total }); }
+  euBuilding(step)    { this.send({ type: "eu-building", step }); }
+  euPreviewReady(url) { this.send({ type: "eu-preview-ready", previewUrl: url }); this.busy = false; }
+  euPatchApplied(url) { this.send({ type: "eu-patch-applied", previewUrl: url }); this.busy = false; }
+  euPublished(url)    { this.send({ type: "eu-published", url }); this.busy = false; }
+  euError(msg)        { this.send({ type: "eu-error", message: msg }); this.busy = false; }
+
   waitForAnswer() {
     return new Promise((resolve) => { this._resolve = resolve; });
   }
   answer(text) {
     if (this._resolve) { this._resolve(text); this._resolve = null; }
+  }
+
+  waitForEuAnswer() {
+    return new Promise((resolve) => { this._euResolve = resolve; });
+  }
+  euAnswer(value) {
+    if (this._euResolve) { this._euResolve(value); this._euResolve = null; }
   }
 }
 
@@ -1254,11 +1294,427 @@ ${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}`;
   }
 }
 
+// ── End-user pipeline (Claude API only) ───────────────────────────────────────
+
+// Find a section/div by ID, returning its { start, end } indices in the HTML string.
+function findSectionById(html, id) {
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const openPattern = new RegExp(`<(section|div)[^>]*\\sid=["']${escaped}["'][^>]*>`, "i");
+  const match = openPattern.exec(html);
+  if (!match) return null;
+  const tagName = match[1].toLowerCase();
+  const start = match.index;
+  let pos = match.index + match[0].length;
+  let depth = 1;
+  while (pos < html.length && depth > 0) {
+    const lo = html.toLowerCase();
+    const nextOpen = lo.indexOf(`<${tagName}`, pos);
+    const nextClose = lo.indexOf(`</${tagName}>`, pos);
+    if (nextClose === -1) break;
+    if (nextOpen !== -1 && nextOpen < nextClose) {
+      depth++;
+      pos = nextOpen + tagName.length + 1;
+    } else {
+      depth--;
+      if (depth === 0) {
+        const end = nextClose + tagName.length + 3;
+        return { start, end };
+      }
+      pos = nextClose + tagName.length + 3;
+    }
+  }
+  return null;
+}
+
+function applyEuPatch(html, patches) {
+  for (const patch of patches) {
+    switch (patch.op) {
+      case "replace-css-var": {
+        const v = patch.var.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        html = html.replace(new RegExp(`(--${v}\\s*:\\s*)[^;]+;`, "g"), `$1${patch.value};`);
+        break;
+      }
+      case "replace-section": {
+        const loc = findSectionById(html, patch.id);
+        if (loc) html = html.slice(0, loc.start) + patch.html + html.slice(loc.end);
+        break;
+      }
+      case "insert-after-id": {
+        const loc = findSectionById(html, patch.id);
+        if (loc) html = html.slice(0, loc.end) + "\n" + patch.html + html.slice(loc.end);
+        break;
+      }
+      case "delete-id": {
+        const loc = findSectionById(html, patch.id);
+        if (loc) html = html.slice(0, loc.start) + html.slice(loc.end);
+        break;
+      }
+      case "replace-style-prop": {
+        const sel = patch.selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const prop = patch.property.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        html = html.replace(
+          new RegExp(`(${sel}\\s*\\{[^}]*?)(${prop}\\s*:\\s*)[^;]+;`, "gs"),
+          `$1$2${patch.value};`
+        );
+        break;
+      }
+    }
+  }
+  return html;
+}
+
+async function processEuPhotos(session, files) {
+  if (!files?.length) return;
+  const toProcess = [];
+  for (const f of files) {
+    const m = f.dataUrl?.match(/^data:([^;]+);base64,(.+)$/);
+    if (!m) continue;
+    toProcess.push({ filename: f.name, data: m[2], mimeType: m[1] });
+  }
+  if (!toProcess.length) return;
+
+  session.euAnalyzing(0, toProcess.length);
+  const normalized = [];
+  for (const img of toProcess) {
+    try { normalized.push(await normalizeImage(img)); }
+    catch (e) { console.error(`[EU] Skip ${img.filename}: ${e.message}`); }
+  }
+
+  for (let i = 0; i < normalized.length; i++) {
+    if (session.aborted) return;
+    session.euAnalyzing(i, normalized.length);
+    const img = normalized[i];
+    let analysis = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const raw = await analyzeImageWithClaude(img.data, img.mimeType);
+        try { analysis = safeParseJSON(raw); } catch { /* retry */ }
+        if (analysis) break;
+      } catch (e) {
+        if (attempt === 2) console.error(`[EU] Vision error for ${img.filename}: ${e.message}`);
+      }
+    }
+    session.euImageAnalyses.push({
+      filename: img.filename, data: img.data, mimeType: img.mimeType,
+      analysis: analysis ?? { recommended_placement: "gallery", mood: "celebratory", dominant_colors: [], design_notes: "" },
+    });
+    session.euAnalyzing(i + 1, normalized.length);
+  }
+}
+
+const EU_CONVERSATION_SYSTEM = `You are a warm, enthusiastic assistant helping someone create a beautiful event website. Ask ONE focused question at a time. Be conversational and encouraging — never clinical or form-like.
+
+Minimum info to collect before declaring done: event name, event type, approximate date, location (even vague), vibe/tone, color preference.
+Nice to have: guest count, RSVP link, special notes, photos.
+After 8 questions OR once you have the minimum, set done: true. Skip questions if the user already answered them.
+
+ALWAYS return valid JSON in exactly this format (no prose, no markdown fences):
+{
+  "done": false,
+  "question": {
+    "id": "snake_case_unique_id",
+    "type": "text|radio|checkbox|mood-board|color|date|location|guest-count|toggle",
+    "label": "The question",
+    "sublabel": "Optional helpful hint",
+    "options": [{ "value": "val", "label": "Label", "emoji": "🎉", "color": "#hex" }],
+    "other": true,
+    "other_label": "Something else..."
+  },
+  "context_so_far": "1–2 sentence running summary"
+}
+OR when done:
+{
+  "done": true,
+  "question": null,
+  "context_so_far": "Complete summary with: event name, type, date, location, vibe, colors, guest count, any special details."
+}
+
+Type rules:
+- "text": no options, open input. Use for: event name, open descriptions.
+- "radio": 3–5 options + other=true. Use for: single-pick choices.
+- "checkbox": 4–6 options + other=true. Use for: multi-select features, sections to include.
+- "mood-board": 4–6 options with emoji. No other needed. Use for: vibe/atmosphere.
+- "color": 4–6 options each with a "color" hex field. other=true → color palette picker. Use for: color theme.
+- "date": 3–4 options ("This weekend", "In 2–3 weeks", "Next month", "I'll set it later") + other=true → date picker.
+- "location": 3–4 options ("At a venue", "Outdoor space", "Virtual/online", "Still deciding") + other=true → text input.
+- "guest-count": exactly 5 options (Intimate <25, Small 25–75, Medium 75–300, Large 300+, Online only). No other.
+- "toggle": 2 options only (Yes / Not yet). Use for: RSVP link, logo, sponsors.
+Make options concrete and evocative, not generic.`;
+
+async function runEuConversation(session, eventHint) {
+  if (!anthropic) { session.euError("Claude API is not available."); return; }
+  if (session.aborted) return;
+
+  session.euHistory = [];
+  session.euImageAnalyses = [];
+  session.euContext = null;
+
+  session.euHistory.push({
+    role: "user",
+    content: `Someone wants to create an event website. They said: "${eventHint}"\n\nAsk your first question. Start with what's most important and missing. Be warm and excited for them.`,
+  });
+
+  for (let q = 0; q < 10; q++) {
+    if (session.aborted) return;
+    const raw = await callClaudeMessages(CLAUDE_MODEL, EU_CONVERSATION_SYSTEM, session.euHistory, null, 2048);
+    session.euHistory.push({ role: "assistant", content: raw });
+
+    let parsed;
+    try { parsed = safeParseJSON(raw); }
+    catch (e) {
+      console.error("[EU] Bad conversation JSON:", e.message, raw.slice(0, 200));
+      session.euError("Something went wrong parsing AI response. Please refresh and try again.");
+      return;
+    }
+
+    if (parsed.done) { session.euContext = parsed.context_so_far; return; }
+
+    session.euQuestion(parsed.question);
+    const answer = await session.waitForEuAnswer();
+    if (session.aborted || answer === null) return;
+
+    const answerText = Array.isArray(answer) ? answer.join(", ") : String(answer);
+    session.euHistory.push({
+      role: "user",
+      content: `Answer to "${parsed.question.label}": ${answerText}${parsed.context_so_far ? `\n\n[Summary so far: ${parsed.context_so_far}]` : ""}`,
+    });
+  }
+
+  // Hit max questions — extract context from history
+  session.euContext = session.euHistory
+    .filter((m) => m.role === "user" && m.content.startsWith("Answer to"))
+    .map((m) => m.content)
+    .join("\n") || `Event: ${eventHint}`;
+}
+
+async function runEuBuild(session) {
+  if (!anthropic) { session.euError("Claude API not available."); return; }
+  if (session.aborted || !session.euContext) { session.euError("No event context collected."); return; }
+
+  const imageAnalyses = session.euImageAnalyses;
+  const imageContextBlock = imageAnalyses.length > 0
+    ? `\n\nUploaded photos (${imageAnalyses.length}):\n` +
+      imageAnalyses.map((img, i) =>
+        `Photo ${i + 1} — "${img.filename}"\n` +
+        `  Description: ${img.analysis.visual_description ?? "N/A"}\n` +
+        `  Mood: ${img.analysis.mood ?? "N/A"} | Colors: ${(img.analysis.dominant_colors ?? []).join(", ") || "N/A"}\n` +
+        `  Placement: ${img.analysis.recommended_placement ?? "gallery"} | Notes: ${img.analysis.design_notes ?? "N/A"}`
+      ).join("\n\n")
+    : "";
+  const imagePlacementBlock = imageAnalyses.length > 0
+    ? `\n\nImage assets (reference as src="images/filename"):\n` +
+      imageAnalyses.map((img) =>
+        `images/${img.filename} → placement: ${img.analysis.recommended_placement ?? "gallery"}, mood: ${img.analysis.mood ?? "N/A"}`
+      ).join("\n") +
+      `\n\nYou MUST use every image somewhere in the page. Reference as <img src="images/filename"> or CSS background-image. Do NOT base64-embed.`
+    : "";
+
+  const fullContext = session.euContext + imageContextBlock;
+
+  // Pass 3 — Brand identity brief
+  session.euBuilding("Designing your visual identity...");
+  const brandSystem = `You are a senior creative director at a premium design agency. Output ONLY valid JSON — no markdown, no explanation.
+{
+  "event_type": "", "tone": "", "cultural_context": "", "key_people": [], "traditions": [],
+  "palette": ["#hex1","#hex2","#hex3","#hex4"],
+  "mood": "", "visual_theme_name": "", "visual_theme_description": "",
+  "typography_rationale": "", "color_psychology": "", "layout_philosophy": "",
+  "emotional_core": "", "do_not_say": [], "audience": "",
+  "date_display": "", "location": "",
+  "cta_primary": { "label": "", "url": "#rsvp" },
+  "schedule": [{ "time": "", "activity": "" }], "sensitivity": ""
+}
+Rules: date_display must be a real string — use "Date TBA" if unknown, NEVER leave blank or use "[Insert Date]".${imageAnalyses.length > 0 ? " Derive palette from uploaded photo colors." : ""}`;
+
+  let eventBrief;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      eventBrief = safeParseJSON(await callClaude(CLAUDE_MODEL, brandSystem, fullContext, null));
+      if (eventBrief) break;
+    } catch { if (attempt === 2) throw new Error("Failed to create brand brief"); }
+  }
+  if (session.aborted) return;
+  session.euBrandBrief = eventBrief;
+
+  // Pass 4 — Copywriting
+  session.euBuilding("Writing your content...");
+  const copySystem = `You are an award-winning event copywriter. Output ONLY valid JSON — no markdown, no explanation.
+{
+  "page_title": "", "meta_description": "", "og_title": "", "og_description": "",
+  "hero_headline": "", "hero_subheading": "",
+  "story_paragraphs": [], "pull_quotes": [], "cta_label": "",
+  "nav_links": [{ "label": "", "anchor": "" }],
+  "sections": [{ "heading": "", "body": "", "image_hint": "" }],
+  "schedule_intro": "", "footer_note": ""
+}
+Rules: story_paragraphs = exactly 3 paragraphs of 4–6 sentences each. pull_quotes = 3 short memorable statements. sections = 6–8, each body 4–6 sentences. footer_note = single warm closing line.`;
+
+  let contentDoc;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      contentDoc = safeParseJSON(await callClaude(
+        CLAUDE_MODEL, copySystem,
+        `Brand brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContext:\n${fullContext}`,
+        null
+      ));
+      if (contentDoc) break;
+    } catch { if (attempt === 2) throw new Error("Failed to write copy"); }
+  }
+  if (session.aborted) return;
+
+  // Pass 5 — Build HTML
+  session.euBuilding("Building your page...");
+  const hasImages = imageAnalyses.length > 0;
+  const heroImage = imageAnalyses.find((img) => img.analysis.recommended_placement === "hero")
+    ?? imageAnalyses.find((img) => img.analysis.recommended_placement === "background")
+    ?? (hasImages ? imageAnalyses[0] : null);
+  const galleryImages = imageAnalyses.filter((img) =>
+    ["gallery", "detail", "sidebar"].includes(img.analysis.recommended_placement)
+  );
+
+  const htmlSystem = `You are a world-class frontend developer and visual designer. Create a breathtaking event page that feels like it was made by a premium design studio. Output ONLY a single complete index.html — no markdown fences, nothing before <!DOCTYPE or after </html>.
+
+═══ CREATIVE BRIEF ═══
+Visual theme: ${eventBrief.visual_theme_name ?? ""} — ${eventBrief.visual_theme_description ?? ""}
+Emotional core: ${eventBrief.emotional_core ?? ""}
+Layout philosophy: ${eventBrief.layout_philosophy ?? ""}
+Typography: ${eventBrief.typography_rationale ?? ""}
+Color psychology: ${eventBrief.color_psychology ?? ""}
+
+═══ HEAD ═══
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=..."> (match typography_rationale)
+<style> (CSS custom properties, keyframe animations, hero parallax, decorative elements only)
+Open Graph meta tags.
+
+═══ STICKY NAV ═══
+Fixed top-0, full width. Backdrop blur + semi-transparent dark bg. Brand name left, nav links right. Mobile hamburger → slide-down menu.
+
+═══ HERO (100vh) ═══
+${heroImage ? `Background: images/${heroImage.filename} (background-size: cover, background-position: center).` : "Background: dramatic multi-stop gradient using palette colors."}
+Overlay: literal rgba() values — e.g. rgba(0,0,0,0.6) — NEVER rgba(var(--x), 0.4).
+Content: hero_headline (huge display font), hero_subheading, CTA button (cta_label).
+Animated text entrance, bouncing scroll indicator.
+
+═══ SECTIONS ═══
+Build all sections from content.sections. Vary: backgrounds, layouts (2-col, 3-col, full-width), SVG dividers.
+Pull quotes from content.pull_quotes as full-width breaks. Schedule section from eventBrief.schedule.
+${hasImages && galleryImages.length > 0 ? `Gallery: dark bg, masonry grid, images: ${galleryImages.map((i) => "images/" + i.filename).join(", ")}` : "Add a visual accent section with palette colors."}
+
+═══ SCROLL ANIMATIONS ═══
+.animate-in { opacity: 0; transform: translateY(24px); transition: opacity 0.6s ease, transform 0.6s ease; }
+.animate-in.visible { opacity: 1; transform: translateY(0); }
+Apply .animate-in to every section, heading, paragraph, image, card.
+
+═══ TECHNICAL ═══
+All CSS in <style>; Tailwind for layout. All JS in one <script> before </body>.
+overflow-x: hidden on body. All images: width:100%; object-fit:cover.
+ZERO placeholder text — use "Date TBA" if date unknown, never "[Insert Date]".
+Alt text on every <img>.${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}`;
+
+  const rawHtml = await callClaude(
+    CLAUDE_MODEL, htmlSystem,
+    `Brand brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContent:\n${JSON.stringify(contentDoc, null, 2)}`,
+    null, 48000, true
+  );
+  if (session.aborted) return;
+
+  let html = rawHtml.trim();
+  if (html.startsWith("```")) html = html.replace(/^```[^\n]*\n/, "").replace(/```\s*$/, "").trim();
+  session.euRawHtml = html;
+
+  // Save test site
+  const nameSeed = (eventBrief.event_type ?? "event") + "-" + Date.now().toString(36).slice(-5);
+  const siteName = sanitizeName(nameSeed);
+  session.euSiteName = siteName;
+
+  const registry = loadRegistry();
+  const sitePath = path.join(TEST_SITES_DIR, siteName);
+  writeSiteFiles(sitePath, html, imageAnalyses);
+
+  const port = await nextAvailablePort(registry);
+  const pid = startTestServer(sitePath, port);
+  registry.sites.push({ name: siteName, port, pid, createdAt: new Date().toISOString() });
+  saveRegistry(registry);
+  await new Promise((r) => setTimeout(r, 600));
+
+  session.euBuilding("Almost there...");
+  session.euPreviewReady(`/preview/${siteName}/`);
+}
+
+async function runEuRevision(session, request) {
+  if (!anthropic) { session.euError("Claude API not available."); return; }
+  if (!session.euRawHtml || !session.euSiteName) { session.euError("No site to revise yet."); return; }
+  if (session.aborted) return;
+
+  const revisionSystem = `You are editing an event website HTML. Given the HTML and a revision request, return ONLY a JSON array of patch operations — no prose, no markdown.
+
+Patch operations:
+{ "op": "replace-css-var", "var": "varname-no-dashes", "value": "#hex or value" }
+{ "op": "replace-section", "id": "section-id", "html": "<section id=\\"section-id\\">...complete replacement HTML...</section>" }
+{ "op": "insert-after-id", "id": "existing-section-id", "html": "<section id=\\"new-section\\">...</section>" }
+{ "op": "delete-id", "id": "section-id" }
+{ "op": "replace-style-prop", "selector": "css-selector", "property": "property-name", "value": "new-value" }
+
+Rules:
+- For text/copy changes: use replace-section with the fully updated section HTML.
+- For color changes: prefer replace-css-var if CSS variables exist; else replace-style-prop.
+- For font size changes: use replace-style-prop targeting the CSS selector.
+- Return ONLY the JSON array. Even for one change, return an array.
+- IDs in the patch must exactly match IDs in the HTML.
+- Keep replacements complete and valid HTML — don't truncate.`;
+
+  const patches = await callClaude(
+    CLAUDE_MODEL, revisionSystem,
+    `Revision request: "${request}"\n\nCurrent HTML:\n${session.euRawHtml}`,
+    null, 32000
+  );
+  if (session.aborted) return;
+
+  let patchArray;
+  try { patchArray = safeParseJSON(patches); }
+  catch (e) {
+    console.error("[EU] Bad patch JSON:", e.message);
+    session.euError("Could not parse revision instructions. Please try rephrasing.");
+    return;
+  }
+
+  session.euRawHtml = applyEuPatch(session.euRawHtml, patchArray);
+
+  // Re-write test site files
+  const sitePath = path.join(TEST_SITES_DIR, session.euSiteName);
+  writeSiteFiles(sitePath, session.euRawHtml, session.euImageAnalyses);
+
+  session.euPatchApplied(`/preview/${session.euSiteName}/`);
+}
+
+async function runEuPublish(session) {
+  if (!session.euRawHtml || !session.euSiteName) { session.euError("No site to publish yet."); return; }
+  if (session.aborted) return;
+
+  session.send({ type: "eu-building", step: "Publishing your site to the web..." });
+
+  const files = buildVercelFiles(session.euRawHtml, session.euImageAnalyses);
+  const deployment = await createDeployment(session.euSiteName, files);
+
+  while (true) {
+    if (session.aborted) return;
+    const info = await getDeploymentStatus(deployment.id);
+    if (info.readyState === "READY") { session.euPublished(`https://${info.url}`); return; }
+    if (info.readyState === "ERROR" || info.readyState === "CANCELED") {
+      throw new Error(`Deployment ${info.readyState.toLowerCase()}: ${info.errorMessage ?? "unknown"}`);
+    }
+    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+  }
+}
+
 // ── Express app ────────────────────────────────────────────────────────────────
 
 const app = express();
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
+
+app.get("/create", (req, res) => res.sendFile(path.join(__dirname, "public", "create.html")));
 
 // Production deployments
 app.get("/api/deployments", async (req, res) => {
@@ -1362,8 +1818,22 @@ wss.on("connection", (ws) => {
     try { msg = JSON.parse(raw); } catch { return; }
     console.log("[WS] message received:", msg.type, msg.name ?? "");
 
+    // ── Legacy admin answers ─────────────────────────────────────────────────
     if (msg.type === "answer") {
       session.answer(msg.text ?? "");
+      return;
+    }
+
+    // ── EU answers (can arrive while pipeline is waiting) ────────────────────
+    if (msg.type === "eu-answer") {
+      session.euAnswer(msg.value ?? "");
+      return;
+    }
+
+    // ── EU photo uploads (processed independently, non-blocking) ────────────
+    if (msg.type === "eu-photos") {
+      processEuPhotos(session, msg.files ?? [])
+        .catch((e) => { console.error("[WS] eu-photos error:", e); session.euError(e.message); });
       return;
     }
 
@@ -1372,6 +1842,7 @@ wss.on("connection", (ws) => {
       return;
     }
 
+    // ── Legacy admin generate ────────────────────────────────────────────────
     if (msg.type === "generate") {
       const { topic, name, mode, provider = "local", images = [] } = msg;
       if (!topic?.trim() || !name?.trim()) return session.error("Topic and name are required.");
@@ -1386,6 +1857,28 @@ wss.on("connection", (ws) => {
       session.busy = true;
       runPush(session, msg.name.trim())
         .catch((e) => { console.error("[WS] push error:", e); session.error(e.message); });
+    }
+
+    // ── EU end-user pipeline ─────────────────────────────────────────────────
+    if (msg.type === "eu-start") {
+      if (!msg.eventHint?.trim()) return session.euError("Please describe your event first.");
+      session.busy = true;
+      runEuConversation(session, msg.eventHint.trim())
+        .then(() => { if (!session.aborted) return runEuBuild(session); })
+        .catch((e) => { console.error("[WS] eu-start error:", e); session.euError(e.message); });
+    }
+
+    if (msg.type === "eu-revise") {
+      if (!msg.request?.trim()) return session.euError("Please describe what you'd like to change.");
+      session.busy = true;
+      runEuRevision(session, msg.request.trim())
+        .catch((e) => { console.error("[WS] eu-revise error:", e); session.euError(e.message); });
+    }
+
+    if (msg.type === "eu-publish") {
+      session.busy = true;
+      runEuPublish(session)
+        .catch((e) => { console.error("[WS] eu-publish error:", e); session.euError(e.message); });
     }
   });
 
