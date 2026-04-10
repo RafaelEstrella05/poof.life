@@ -320,37 +320,68 @@ async function callOllama(model, systemPrompt, userPrompt, onToken) {
 
 // ── Claude API helpers ─────────────────────────────────────────────────────────
 
+function isOverloadedError(e) {
+  return e?.error?.error?.type === 'overloaded_error'
+    || e?.status === 529
+    || String(e?.message).toLowerCase().includes('overloaded');
+}
+
 async function callClaude(model, systemPrompt, userContent, onToken, maxTokens = 8192, extended = false) {
   if (!anthropic) throw new Error("ANTHROPIC_API_KEY is not set.");
-  let full = "";
-  const messages = [{ role: "user", content: userContent }];
-  const streamParams = { model, max_tokens: maxTokens, messages };
-  if (systemPrompt) streamParams.system = systemPrompt;
-
-  const requestOptions = extended ? { headers: { "anthropic-beta": "output-128k-2025-02-19" } } : {};
-  const stream = anthropic.messages.stream(streamParams, requestOptions);
-  for await (const chunk of stream) {
-    if (chunk.type === "content_block_delta" && chunk.delta?.type === "text_delta") {
-      full += chunk.delta.text;
-      onToken?.(chunk.delta.text);
+  const delays = [5000, 15000, 30000];
+  for (let attempt = 0; attempt <= 3; attempt++) {
+    try {
+      let full = "";
+      const messages = [{ role: "user", content: userContent }];
+      const streamParams = { model, max_tokens: maxTokens, messages };
+      if (systemPrompt) streamParams.system = systemPrompt;
+      const requestOptions = extended ? { headers: { "anthropic-beta": "output-128k-2025-02-19" } } : {};
+      const stream = anthropic.messages.stream(streamParams, requestOptions);
+      for await (const chunk of stream) {
+        if (chunk.type === "content_block_delta" && chunk.delta?.type === "text_delta") {
+          full += chunk.delta.text;
+          onToken?.(chunk.delta.text);
+        }
+      }
+      return full;
+    } catch (e) {
+      if (isOverloadedError(e) && attempt < 3) {
+        const wait = delays[attempt] ?? 30000;
+        console.warn(`[API] Overloaded, retrying in ${wait / 1000}s (attempt ${attempt + 1}/3)...`);
+        await new Promise(r => setTimeout(r, wait));
+        continue;
+      }
+      throw e;
     }
   }
-  return full;
 }
 
 async function callClaudeMessages(model, systemPrompt, messages, onToken, maxTokens = 4096) {
   if (!anthropic) throw new Error("ANTHROPIC_API_KEY is not set.");
-  let full = "";
-  const streamParams = { model, max_tokens: maxTokens, messages };
-  if (systemPrompt) streamParams.system = systemPrompt;
-  const stream = anthropic.messages.stream(streamParams);
-  for await (const chunk of stream) {
-    if (chunk.type === "content_block_delta" && chunk.delta?.type === "text_delta") {
-      full += chunk.delta.text;
-      onToken?.(chunk.delta.text);
+  const delays = [5000, 15000, 30000];
+  for (let attempt = 0; attempt <= 3; attempt++) {
+    try {
+      let full = "";
+      const streamParams = { model, max_tokens: maxTokens, messages };
+      if (systemPrompt) streamParams.system = systemPrompt;
+      const stream = anthropic.messages.stream(streamParams);
+      for await (const chunk of stream) {
+        if (chunk.type === "content_block_delta" && chunk.delta?.type === "text_delta") {
+          full += chunk.delta.text;
+          onToken?.(chunk.delta.text);
+        }
+      }
+      return full;
+    } catch (e) {
+      if (isOverloadedError(e) && attempt < 3) {
+        const wait = delays[attempt] ?? 30000;
+        console.warn(`[API] Overloaded, retrying in ${wait / 1000}s (attempt ${attempt + 1}/3)...`);
+        await new Promise(r => setTimeout(r, wait));
+        continue;
+      }
+      throw e;
     }
   }
-  return full;
 }
 
 async function analyzeImageWithClaude(base64Image, mimeType) {
@@ -1415,12 +1446,14 @@ QUESTION ORDER — follow this priority strictly:
 4. Vibe / atmosphere
 5. Color preference
 6. Date
-7. Location
-8. Guest count / scale
+7. Start time (what time does the event start? Use "radio" with time-of-day options + other=true for custom time)
+8. Location
+9. Sections to include on the website (use "checkbox" type — suggest relevant sections based on the event type)
+10. Guest count / scale
 
-Minimum info to collect before declaring done: event name, event type, approximate date, location (even vague), vibe/tone, color preference.
+Minimum info to collect before declaring done: event name, event type, approximate date, start time, location (even vague), vibe/tone, color preference, sections.
 Nice to have: guest count, RSVP link, special notes.
-After 8 questions OR once you have the minimum, set done: true. Skip questions if the user already answered them.
+After 10 questions OR once you have the minimum, set done: true. Skip questions if the user already answered them.
 
 ALWAYS return valid JSON in exactly this format (no prose, no markdown fences):
 {
@@ -1440,12 +1473,12 @@ OR when done:
 {
   "done": true,
   "question": null,
-  "context_so_far": "Complete summary with: event name, type, date, location, vibe, colors, guest count, any special details."
+  "context_so_far": "Complete summary with: event name, type, date, start time, location, vibe, colors, sections, guest count, any special details."
 }
 
 Type rules:
 - "text": no options, open input. Use for: event name, open descriptions.
-- "radio": 3–5 options + other=true. Use for: single-pick choices.
+- "radio": 3–5 options + other=true. Use for: single-pick choices (including start time).
 - "checkbox": 4–6 options + other=true. Use for: multi-select features, sections to include.
 - "mood-board": 4–6 options with emoji. No other needed. Use for: vibe/atmosphere.
 - "color": 4–6 options each with a "color" hex field. other=true → color palette picker. Use for: color theme.
@@ -1454,7 +1487,14 @@ Type rules:
 - "guest-count": exactly 5 options (Intimate <25, Small 25–75, Medium 75–300, Large 300+, Online only). No other.
 - "toggle": 2 options only (Yes / Not yet). Use for: RSVP link, logo, sponsors.
 - "photo-upload": no options needed. Use ONLY for the photos question (always first). Label should warmly invite them to share event photos using the upload button.
-Make options concrete and evocative, not generic.`;
+Make options concrete and evocative, not generic.
+
+SECTIONS question guidance — tailor checkbox options to the event type. Examples:
+- For sports/tournaments: Schedule & Brackets, Team Profiles, Gallery, Registration/Sign-up, Sponsors, Venue & Directions, Results/Standings, About the Tournament
+- For weddings: Our Story, Schedule, Gallery, RSVP, Registry, Travel & Stay, Wedding Party, FAQ
+- For conferences: Agenda, Speakers, Sponsors, Register, Venue, FAQ, About
+- For birthdays/parties: About the Celebration, Schedule, Gallery, RSVP, Gift Registry, Getting There
+Always include ~6 relevant options + other=true.`;
 
 async function suggestMoreOptions(session, questionId, questionLabel, questionType, multi, existingValues) {
   if (!anthropic) return;
@@ -1490,7 +1530,7 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
     });
   }
 
-  for (let q = startFromIndex; q < 10; q++) {
+  for (let q = startFromIndex; q < 11; q++) {
     if (session.aborted || session.euGenId !== genId) return;
     const raw = await callClaudeMessages(CLAUDE_MODEL, EU_CONVERSATION_SYSTEM, session.euHistory, null, 2048);
     if (session.euGenId !== genId) return; // Check after async call in case of restart
@@ -1646,9 +1686,23 @@ ${hasImages && galleryImages.length > 0 ? `Gallery: dark bg, masonry grid, image
 .animate-in.visible { opacity: 1; transform: translateY(0); }
 Apply .animate-in to every section, heading, paragraph, image, card.
 
+═══ MOBILE FIRST (CRITICAL) ═══
+Every layout MUST work beautifully on mobile (320px+). Violations will break the site.
+- NEVER use multi-column grids without responsive prefixes. Wrong: "grid grid-cols-2" → Right: "grid grid-cols-1 md:grid-cols-2"
+- Hero text: font-size clamp(2rem, 8vw, 5rem) — must be readable on a phone screen.
+- Section padding: clamp(2.5rem, 6vw, 6rem) top/bottom, clamp(1rem, 4vw, 3rem) left/right — never fixed large px values.
+- Gallery: "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3" — single column on mobile.
+- Cards and feature grids: "flex flex-col sm:flex-row" or "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3".
+- All images: width: 100%; height: auto; max-width: 100% — never fixed pixel widths.
+- Buttons: min-height 44px, min-width 44px, padding adequate for touch.
+- Nav hamburger: functional JS toggle, mobile menu covers full width, large tap targets.
+- Font sizes: use Tailwind responsive (text-xl md:text-3xl) or CSS clamp().
+- overflow-x: hidden on both html AND body elements.
+- Image-paired sections on mobile: image stacks BELOW text (flex-col or grid-cols-1 on mobile, grid-cols-2 on md+).
+
 ═══ TECHNICAL ═══
 All CSS in <style>; Tailwind for layout. All JS in one <script> before </body>.
-overflow-x: hidden on body. All images: width:100%; object-fit:cover.
+overflow-x: hidden on html and body. All images: width:100%; object-fit:cover.
 ZERO placeholder text — use "Date TBA" if date unknown, never "[Insert Date]".
 Alt text on every <img>.${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}`;
 
