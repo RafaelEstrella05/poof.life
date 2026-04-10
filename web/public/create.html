@@ -183,6 +183,19 @@
     .landing-chip { font-size: 0.8rem; color: var(--text-muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 0.3rem 0.75rem; cursor: pointer; transition: all 0.15s; }
     .landing-chip:hover { border-color: var(--brand); color: var(--brand); }
 
+    /* Suggest more button */
+    .suggest-more-btn { background: none; border: 1.5px solid var(--border); border-radius: 999px; padding: 0.35rem 0.85rem; font-size: 0.8rem; color: var(--brand); cursor: pointer; font-family: inherit; transition: all 0.15s; margin-top: 0.35rem; display: block; }
+    .suggest-more-btn:hover:not(:disabled) { border-color: var(--brand); background: var(--brand-light); }
+    .suggest-more-btn:disabled { color: var(--text-muted); cursor: not-allowed; }
+
+    /* Q&A pair in chat */
+    .qa-pair { display: flex; flex-direction: column; align-items: flex-end; gap: 0.2rem; animation: fadeUp 0.25s ease; max-width: 88%; align-self: flex-end; position: relative; }
+    .qa-question-label { font-size: 0.75rem; color: var(--text-muted); font-style: italic; padding-right: 0.25rem; text-align: right; }
+    .qa-edit-btn { position: absolute; top: 0; left: -28px; width: 22px; height: 22px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-muted); font-size: 0.7rem; cursor: pointer; display: flex; align-items: center; justify-content: center; opacity: 0; transition: opacity 0.15s; line-height: 1; }
+    .qa-pair:hover .qa-edit-btn { opacity: 1; }
+    .qa-pair.editing .bubble { opacity: 0.45; outline: 2px dashed var(--brand); outline-offset: 2px; border-radius: 18px; }
+    .qa-pair.editing .qa-edit-btn { opacity: 1; }
+
     /* Animations */
     @keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes spin { to { transform: rotate(360deg); } }
@@ -294,6 +307,12 @@ let customColors = ['#7c3aed','#a78bfa','#ddd6fe','#1e1b4b'];
 let pendingPhotos = []; // [{name, dataUrl}]
 let socialLinksEnabled = {};
 let scheduleRows = [];
+let questionHistory = []; // [{question, answer, containerEl}]
+let currentEventHint = '';
+let currentEditIndex = -1;       // index in questionHistory being edited, or -1
+let pendingQuestionBeforeEdit = null; // question card that was showing when edit started
+let preEditPhase = 'idle';       // phase to restore to if no pending question
+let preAnalyzingPhase = 'idle';  // phase to restore after photo analysis finishes
 
 // ── WebSocket ───────────────────────────────────────────────────────────────────
 function connect() {
@@ -316,6 +335,7 @@ function handleMessage(msg) {
       renderQuestion(msg.question);
       break;
     case 'eu-analyzing':
+      if (phase !== 'analyzing') preAnalyzingPhase = phase; // save phase before we switch
       setPhase('analyzing');
       document.getElementById('analyzing-text').textContent =
         msg.done < msg.total
@@ -324,7 +344,7 @@ function handleMessage(msg) {
       if (msg.done >= msg.total) {
         setTimeout(() => {
           document.getElementById('analyzing-overlay').classList.remove('visible');
-          if (phase === 'analyzing') setPhase('planning');
+          if (phase === 'analyzing') setPhase(preAnalyzingPhase || 'planning');
         }, 1200);
       }
       break;
@@ -349,6 +369,9 @@ function handleMessage(msg) {
       document.getElementById('publish-btn').textContent = 'View live site ↗';
       document.getElementById('publish-btn').onclick = () => window.open(msg.url, '_blank');
       document.getElementById('publish-btn').disabled = false;
+      break;
+    case 'eu-more-options':
+      appendMoreOptions(msg.questionId, msg.options, msg.multi, msg.questionType);
       break;
     case 'eu-error':
       setPhase(phase === 'building' || phase === 'revising' ? 'revision' : 'planning');
@@ -420,8 +443,91 @@ function addUserMsg(text) {
   addMsg('user', escHtml(text));
 }
 
+function addQAMsg(questionLabel, answerText, onEdit) {
+  const messages = document.getElementById('messages');
+  const container = document.createElement('div');
+  container.className = 'qa-pair';
+
+  const qLabel = document.createElement('div');
+  qLabel.className = 'qa-question-label';
+  qLabel.textContent = questionLabel;
+
+  const answerDiv = document.createElement('div');
+  answerDiv.className = 'msg user';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = answerText;
+  answerDiv.appendChild(bubble);
+
+  const editBtn = document.createElement('button');
+  editBtn.className = 'qa-edit-btn';
+  editBtn.title = 'Edit this answer';
+  editBtn.textContent = '✏';
+  editBtn.addEventListener('click', onEdit);
+
+  container.appendChild(qLabel);
+  container.appendChild(answerDiv);
+  container.appendChild(editBtn);
+  messages.appendChild(container);
+  messages.scrollTop = messages.scrollHeight;
+  return container;
+}
+
 function escHtml(s) {
   return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// Map raw answer values back to human-readable labels for display in chat
+function resolveDisplayText(question, answer) {
+  const vals = Array.isArray(answer) ? answer : [answer];
+  const labels = vals.map(v => {
+    const opt = (question.options ?? []).find(o => o.value === v);
+    return opt ? opt.label : v; // use label if found, else show raw value (e.g. custom text)
+  });
+  return labels.join(', ');
+}
+
+function appendMoreOptions(questionId, options, multi, questionType) {
+  if (!currentQuestion || currentQuestion.id !== questionId) return;
+  const body = document.getElementById('q-body');
+  if (!body) return;
+
+  if (questionType === 'mood-board') {
+    const grid = body.querySelector('.mood-grid');
+    if (!grid) return;
+    const otherCard = grid.querySelector('.mood-card[data-value="__other__"]');
+    (options ?? []).forEach(opt => {
+      const card = document.createElement('button');
+      card.className = 'mood-card';
+      card.setAttribute('data-value', opt.value);
+      card.innerHTML = `<span class="emoji">${opt.emoji ?? '✨'}</span><span class="label">${escHtml(opt.label)}</span>`;
+      if (opt.color) card.style.borderColor = opt.color;
+      card.addEventListener('click', () => {
+        grid.querySelectorAll('.mood-card.selected').forEach(c => c.classList.remove('selected'));
+        card.classList.add('selected');
+        selectedValues = [opt.value];
+        body.querySelector('.other-input-wrap')?.classList.remove('visible');
+      });
+      grid.insertBefore(card, otherCard);
+    });
+  } else {
+    const group = body.querySelector('.pill-group');
+    if (!group) return;
+    const otherPill = group.querySelector('.pill[data-value="__other__"]');
+    (options ?? []).forEach(opt => {
+      const pill = document.createElement('button');
+      pill.className = 'pill';
+      pill.setAttribute('data-value', opt.value);
+      if (opt.emoji) pill.innerHTML = `<span>${opt.emoji}</span> `;
+      pill.appendChild(document.createTextNode(opt.label));
+      pill.addEventListener('click', () => togglePill(pill, opt.value, multi, group));
+      group.insertBefore(pill, otherPill ?? null);
+    });
+  }
+
+  // Re-enable the suggest more button
+  const moreBtn = body.querySelector('[data-suggest-more]');
+  if (moreBtn) { moreBtn.disabled = false; moreBtn.textContent = '✦ More ideas'; }
 }
 
 // ── Build steps ──────────────────────────────────────────────────────────────────
@@ -445,6 +551,9 @@ function addBuildStep(text) {
 function renderQuestion(q) {
   currentQuestion = q;
   selectedValues = [];
+  // Adjust submit button label per question type
+  const submitBtn = document.getElementById('submit-answer-btn');
+  submitBtn.textContent = q.type === 'photo-upload' ? 'Continue →' : 'Send';
 
   document.getElementById('q-label').textContent = q.label;
   document.getElementById('q-sublabel').textContent = q.sublabel ?? '';
@@ -455,15 +564,16 @@ function renderQuestion(q) {
 
   switch (q.type) {
     case 'text':       renderTextQ(body, q); break;
-    case 'radio':      renderPillsQ(body, q, false); break;
-    case 'checkbox':   renderPillsQ(body, q, true); break;
-    case 'mood-board': renderMoodBoard(body, q); break;
-    case 'color':      renderColorQ(body, q); break;
-    case 'date':       renderDateQ(body, q); break;
-    case 'location':   renderPillsQ(body, q, false); break;
-    case 'guest-count':renderPillsQ(body, q, false); break;
-    case 'toggle':     renderToggleQ(body, q); break;
-    default:           renderPillsQ(body, q, false);
+    case 'radio':        renderPillsQ(body, q, false, true); break;
+    case 'checkbox':     renderPillsQ(body, q, true, true); break;
+    case 'mood-board':   renderMoodBoard(body, q); break;
+    case 'color':        renderColorQ(body, q); break;
+    case 'date':         renderDateQ(body, q); break;
+    case 'location':     renderPillsQ(body, q, false, false); break;
+    case 'guest-count':  renderPillsQ(body, q, false, false); break;
+    case 'toggle':       renderToggleQ(body, q); break;
+    case 'photo-upload': renderPhotoUploadQ(body, q); break;
+    default:             renderPillsQ(body, q, false, false);
   }
 }
 
@@ -477,7 +587,7 @@ function renderTextQ(body, q) {
   ta.focus();
 }
 
-function renderPillsQ(body, q, multi) {
+function renderPillsQ(body, q, multi, showSuggestMore = false) {
   const group = document.createElement('div');
   group.className = 'pill-group';
 
@@ -498,7 +608,7 @@ function renderPillsQ(body, q, multi) {
     group.appendChild(pill);
   });
 
-  if (q.other) {
+  if (!multi || q.other) {  // always show Other for single-choice
     const otherPill = document.createElement('button');
     otherPill.className = 'pill';
     otherPill.setAttribute('data-value', '__other__');
@@ -526,6 +636,22 @@ function renderPillsQ(body, q, multi) {
   });
   otherWrap.appendChild(otherInput);
   body.appendChild(otherWrap);
+
+  if (showSuggestMore) {
+    const moreBtn = document.createElement('button');
+    moreBtn.className = 'suggest-more-btn';
+    moreBtn.setAttribute('data-suggest-more', '');
+    moreBtn.textContent = '✦ Suggest more options';
+    moreBtn.addEventListener('click', () => {
+      moreBtn.disabled = true;
+      moreBtn.textContent = 'Finding ideas…';
+      send({ type: 'eu-suggest-more', questionId: q.id, questionLabel: q.label,
+             questionType: q.type, multi,
+             existingValues: [...group.querySelectorAll('.pill[data-value]')]
+               .map(p => p.getAttribute('data-value')).filter(v => v !== '__other__') });
+    });
+    body.appendChild(moreBtn);
+  }
 }
 
 function togglePill(pill, value, multi, group) {
@@ -545,6 +671,18 @@ function togglePill(pill, value, multi, group) {
 function renderMoodBoard(body, q) {
   const grid = document.createElement('div');
   grid.className = 'mood-grid';
+
+  const moodOtherWrap = document.createElement('div');
+  moodOtherWrap.className = 'other-input-wrap';
+  const moodOtherInput = document.createElement('input');
+  moodOtherInput.className = 'other-input';
+  moodOtherInput.placeholder = 'Describe the vibe…';
+  moodOtherInput.type = 'text';
+  moodOtherInput.addEventListener('input', () => {
+    selectedValues = [moodOtherInput.value.trim() || '__other__'];
+  });
+  moodOtherWrap.appendChild(moodOtherInput);
+
   (q.options ?? []).forEach(opt => {
     const card = document.createElement('button');
     card.className = 'mood-card';
@@ -555,10 +693,42 @@ function renderMoodBoard(body, q) {
       grid.querySelectorAll('.mood-card.selected').forEach(c => c.classList.remove('selected'));
       card.classList.add('selected');
       selectedValues = [opt.value];
+      moodOtherWrap.classList.remove('visible');
     });
     grid.appendChild(card);
   });
+
+  // "Other" mood card
+  const otherCard = document.createElement('button');
+  otherCard.className = 'mood-card';
+  otherCard.setAttribute('data-value', '__other__');
+  otherCard.innerHTML = `<span class="emoji">✏️</span><span class="label">Other…</span>`;
+  otherCard.addEventListener('click', () => {
+    grid.querySelectorAll('.mood-card.selected').forEach(c => c.classList.remove('selected'));
+    otherCard.classList.add('selected');
+    selectedValues = ['__other__'];
+    moodOtherWrap.classList.add('visible');
+    moodOtherInput.focus();
+  });
+  grid.appendChild(otherCard);
+
   body.appendChild(grid);
+  body.appendChild(moodOtherWrap);
+
+  // "Suggest more vibes" button
+  const moreBtn = document.createElement('button');
+  moreBtn.className = 'suggest-more-btn';
+  moreBtn.setAttribute('data-suggest-more', '');
+  moreBtn.textContent = '✦ Suggest more vibes';
+  moreBtn.addEventListener('click', () => {
+    moreBtn.disabled = true;
+    moreBtn.textContent = 'Finding ideas…';
+    send({ type: 'eu-suggest-more', questionId: q.id, questionLabel: q.label,
+           questionType: 'mood-board', multi: false,
+           existingValues: [...grid.querySelectorAll('.mood-card[data-value]')]
+             .map(c => c.getAttribute('data-value')).filter(v => v !== '__other__') });
+  });
+  body.appendChild(moreBtn);
 }
 
 function renderColorQ(body, q) {
@@ -684,18 +854,114 @@ function renderToggleQ(body, q) {
   });
 }
 
+function renderPhotoUploadQ(body, q) {
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'display:flex;flex-direction:column;gap:0.75rem;';
+
+  // Big upload target
+  const uploadBtn = document.createElement('button');
+  uploadBtn.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:0.5rem;padding:1rem;border:2px dashed var(--border);border-radius:14px;background:var(--surface-2);cursor:pointer;font-family:inherit;font-size:0.9rem;color:var(--text-muted);transition:all 0.15s;width:100%;';
+  uploadBtn.innerHTML = `<svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg> Tap to add photos`;
+  uploadBtn.addEventListener('mouseover', () => { uploadBtn.style.borderColor = 'var(--brand)'; uploadBtn.style.color = 'var(--brand)'; });
+  uploadBtn.addEventListener('mouseout', () => { uploadBtn.style.borderColor = 'var(--border)'; uploadBtn.style.color = 'var(--text-muted)'; });
+  uploadBtn.addEventListener('click', () => document.getElementById('photo-input').click());
+
+  // Thumbnail preview row inside the question card
+  const thumbRow = document.createElement('div');
+  thumbRow.className = 'photo-upload-thumbs';
+  thumbRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:0.5rem;';
+
+  // Update thumbs when photos are added
+  function refreshThumbs() {
+    thumbRow.innerHTML = '';
+    pendingPhotos.forEach(p => {
+      const img = document.createElement('img');
+      img.src = p.dataUrl;
+      img.style.cssText = 'width:48px;height:48px;border-radius:8px;object-fit:cover;border:2px solid var(--border);';
+      thumbRow.appendChild(img);
+    });
+    if (pendingPhotos.length > 0) {
+      selectedValues = [`${pendingPhotos.length} photo${pendingPhotos.length > 1 ? 's' : ''} uploaded`];
+      uploadBtn.innerHTML = `<svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg> Add more photos`;
+    }
+  }
+  // Listen for photo changes
+  const photoObserver = new MutationObserver(refreshThumbs);
+  photoObserver.observe(document.getElementById('photo-thumbs'), { childList: true });
+  refreshThumbs();
+
+  // Skip option
+  const skipBtn = document.createElement('button');
+  skipBtn.style.cssText = 'background:none;border:none;color:var(--text-muted);font-size:0.8rem;cursor:pointer;font-family:inherit;padding:0;text-align:left;';
+  skipBtn.textContent = 'Skip for now →';
+  skipBtn.addEventListener('click', () => {
+    selectedValues = ['no_photos'];
+    photoObserver.disconnect();
+    document.getElementById('submit-answer-btn').click();
+  });
+
+  wrap.appendChild(uploadBtn);
+  wrap.appendChild(thumbRow);
+  wrap.appendChild(skipBtn);
+  body.appendChild(wrap);
+
+  selectedValues = pendingPhotos.length > 0
+    ? [`${pendingPhotos.length} photo${pendingPhotos.length > 1 ? 's' : ''} uploaded`]
+    : [];
+}
+
 // ── Collect answer from current question ─────────────────────────────────────────
 function collectAnswer() {
   if (!currentQuestion) return null;
   const q = currentQuestion;
+  const body = document.getElementById('q-body');
 
   if (q.type === 'text') {
-    const ta = document.querySelector('#q-body .text-input-full');
+    const ta = body.querySelector('.text-input-full');
     return ta?.value.trim() || null;
   }
 
-  // For checkbox, selectedValues may be multiple; for others, first selected
-  const vals = selectedValues.filter(v => v && v !== '__other__');
+  if (q.type === 'photo-upload') {
+    // Always allow submitting — either with photos or explicitly skipped
+    if (selectedValues.length > 0) return selectedValues[0];
+    return pendingPhotos.length > 0
+      ? `${pendingPhotos.length} photo${pendingPhotos.length > 1 ? 's' : ''} uploaded`
+      : 'no_photos';
+  }
+
+  if (q.type === 'color') {
+    // Color question writes directly to selectedValues (custom palette uses non-standard values)
+    const vals = selectedValues.filter(v => v);
+    if (!vals.length) return null;
+    return vals[0];
+  }
+
+  if (q.type === 'mood-board') {
+    const selectedCard = body.querySelector('.mood-card.selected');
+    if (!selectedCard) return null;
+    const val = selectedCard.getAttribute('data-value');
+    if (val === '__other__') {
+      const text = body.querySelector('.other-input')?.value.trim();
+      return text || null;
+    }
+    return val;
+  }
+
+  // For pill-based questions (radio, checkbox, location, guest-count, etc.)
+  const group = body.querySelector('.pill-group');
+  if (!group) return null;
+
+  const selectedPills = [...group.querySelectorAll('.pill.selected')];
+  if (!selectedPills.length) return null;
+
+  const vals = selectedPills.map(pill => {
+    const val = pill.getAttribute('data-value');
+    if (val === '__other__') {
+      return body.querySelector('.other-input')?.value.trim() || null;
+    }
+    return val;
+  }).filter(Boolean);
+
   if (!vals.length) return null;
   return vals.length === 1 ? vals[0] : vals;
 }
@@ -710,9 +976,40 @@ function submitAnswer() {
     return;
   }
 
-  // Show user's answer as a bubble
-  const displayText = Array.isArray(answer) ? answer.join(', ') : String(answer);
-  addUserMsg(displayText);
+  // Show user's answer as a bubble with the question label above it (use human-readable labels)
+  const savedQuestion = currentQuestion;
+  const displayText = resolveDisplayText(savedQuestion, answer);
+
+  if (currentEditIndex >= 0) {
+    // In-place edit: update existing Q&A bubble, keep subsequent answers
+    const entry = questionHistory[currentEditIndex];
+    const bubble = entry.containerEl.querySelector('.bubble');
+    if (bubble) bubble.textContent = displayText;
+    entry.containerEl.classList.remove('editing');
+    entry.answer = answer;
+    send({ type: 'eu-update-answer', questionLabel: savedQuestion.label, value: answer });
+
+    document.getElementById('question-card').classList.remove('visible');
+    document.getElementById('q-body').innerHTML = '';
+    currentQuestion = null;
+    selectedValues = [];
+    currentEditIndex = -1;
+
+    // Restore the question that was pending when edit started (if any)
+    if (pendingQuestionBeforeEdit) {
+      renderQuestion(pendingQuestionBeforeEdit.question);
+      setPhase('planning');
+      pendingQuestionBeforeEdit = null;
+    } else {
+      setPhase(preEditPhase === 'revision' ? 'revision' : 'idle');
+      document.getElementById('submit-answer-btn').style.display = 'none';
+    }
+    return;
+  }
+
+  const historyIndex = questionHistory.length;
+  const containerEl = addQAMsg(savedQuestion.label, displayText, () => undoToQuestion(historyIndex));
+  questionHistory.push({ question: savedQuestion, answer, containerEl });
 
   // Clear question card
   document.getElementById('question-card').classList.remove('visible');
@@ -728,17 +1025,108 @@ function submitAnswer() {
   send({ type: 'eu-answer', value: answer });
 }
 
+// ── Edit answer (in-place, keeps subsequent answers) ─────────────────────────────
+function undoToQuestion(index) {
+  if (index < 0 || index >= questionHistory.length) return;
+  if (currentEditIndex >= 0) return; // already editing
+  const { question, answer } = questionHistory[index];
+
+  // Save phase and any currently pending question so we can restore after edit
+  preEditPhase = phase;
+  pendingQuestionBeforeEdit = (phase === 'planning' && currentQuestion)
+    ? { question: currentQuestion }
+    : null;
+
+  // Mark the bubble visually as "being edited"
+  questionHistory[index].containerEl.classList.add('editing');
+  currentEditIndex = index;
+
+  // Show the question card for in-place editing
+  renderQuestion(question);
+  preFillAnswer(question, answer);
+  setPhase('planning');
+
+  // Scroll question card into view
+  document.getElementById('question-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function preFillAnswer(question, answer) {
+  selectedValues = Array.isArray(answer) ? [...answer] : [answer];
+  const body = document.getElementById('q-body');
+  if (!body) return;
+
+  if (question.type === 'text') {
+    const ta = body.querySelector('.text-input-full');
+    if (ta) ta.value = Array.isArray(answer) ? answer[0] : answer;
+    return;
+  }
+
+  if (question.type === 'mood-board') {
+    const val = Array.isArray(answer) ? answer[0] : answer;
+    const card = body.querySelector(`.mood-card[data-value="${CSS.escape(val)}"]`);
+    if (card) {
+      card.classList.add('selected');
+      if (val === '__other__') {
+        body.querySelector('.other-input-wrap')?.classList.add('visible');
+        const inp = body.querySelector('.other-input');
+        // other text was already lost on re-render, can't restore exactly
+      }
+    }
+    return;
+  }
+
+  // Pills (radio / checkbox / etc.)
+  const vals = Array.isArray(answer) ? answer : [answer];
+  const group = body.querySelector('.pill-group');
+  if (!group) return;
+  vals.forEach(val => {
+    const pill = group.querySelector(`.pill[data-value="${CSS.escape(val)}"]`);
+    if (pill) {
+      pill.classList.add('selected');
+    } else {
+      // It was an "other" text value — check if there's an __other__ pill
+      const otherPill = group.querySelector('.pill[data-value="__other__"]');
+      if (otherPill) {
+        otherPill.classList.add('selected');
+        const otherWrap = body.querySelector('.other-input-wrap');
+        const otherInput = body.querySelector('.other-input');
+        if (otherWrap) otherWrap.classList.add('visible');
+        if (otherInput) otherInput.value = val;
+        // Update selectedValues to use the text value
+        selectedValues = selectedValues.map(v => v === val ? val : v);
+      }
+    }
+  });
+}
+
 // ── Revision input ────────────────────────────────────────────────────────────────
 function sendRevision() {
   const ta = document.getElementById('chat-input');
   const text = ta.value.trim();
-  if (!text) return;
-  addUserMsg(text);
+  const hasPhotos = pendingPhotos.length > 0;
+  if (!text && !hasPhotos) return;
+
+  // Build display and request text
+  let request = text;
+  if (hasPhotos) {
+    const photoNote = `[${pendingPhotos.length} photo${pendingPhotos.length > 1 ? 's' : ''} attached]`;
+    request = text ? `${text} ${photoNote}` : `Please incorporate the ${pendingPhotos.length > 1 ? 'new photos' : 'new photo'} into the site.`;
+    addUserMsg(text || `Sent ${pendingPhotos.length} photo${pendingPhotos.length > 1 ? 's' : ''} for revision`);
+  } else {
+    addUserMsg(text);
+  }
+
   ta.value = '';
   ta.rows = 2;
   setPhase('revising');
   addMsg('ai', 'On it! Applying your changes...');
-  send({ type: 'eu-revise', request: text });
+  send({ type: 'eu-revise', request });
+
+  // Clear pending photos after sending
+  if (hasPhotos) {
+    pendingPhotos = [];
+    document.getElementById('photo-thumbs').innerHTML = '';
+  }
 }
 
 // ── Photo handling ────────────────────────────────────────────────────────────────
@@ -816,6 +1204,8 @@ function startFromHint(hint) {
   addMsg('ai', `Great! Let's build your event website. I'll ask you a few quick questions to get started. 🎉`);
 
   // Connect and start
+  currentEventHint = hint.trim();
+  questionHistory = [];
   connect();
   setTimeout(() => {
     send({ type: 'eu-start', eventHint: hint });

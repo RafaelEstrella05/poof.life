@@ -493,11 +493,14 @@ class Session {
     this.busy = false;
     // EU state
     this.euHistory = [];
+    this.euHistorySnapshots = [];
     this.euImageAnalyses = [];
     this.euSiteName = null;
     this.euContext = null;
     this.euRawHtml = null;
     this.euBrandBrief = null;
+    this.euGenId = 0;
+    this.euEventHint = null;
     ws.on("close", () => {
       this.aborted = true;
       if (this._resolve) { this._resolve(null); this._resolve = null; }
@@ -762,6 +765,7 @@ Keep <style> only for things Tailwind can't do: CSS variables, keyframe animatio
    • Animated scroll indicator at bottom (bouncing arrow).
    • Text entrance animation: headline fades in + slides up, subheading follows with 200ms delay.
    • CTA button below subheading: text from content.cta_label, styled prominently (large padding, rounded, brand color, hover scale + shadow).
+   • ANIMATIONS — professional only: scroll-triggered fade-in/slide-up (.animate-in), one-time entrance animations, subtle hover transitions (scale, shadow, color). NEVER use infinite rotation/spin on decorative elements — no spinning circles, rotating rings, or continuously rotating gradient blobs. No "animation: spin" or similar on any decorative div.
 
 4. COLOR SYSTEM
    • Palette as CSS custom properties (--color-primary, --color-accent, etc.) computed from actual hex values.
@@ -1404,8 +1408,18 @@ async function processEuPhotos(session, files) {
 
 const EU_CONVERSATION_SYSTEM = `You are a warm, enthusiastic assistant helping someone create a beautiful event website. Ask ONE focused question at a time. Be conversational and encouraging — never clinical or form-like.
 
+QUESTION ORDER — follow this priority strictly:
+1. Photos first (ALWAYS ask as your very first question using "photo-upload" type)
+2. Event name (if not obvious from their description)
+3. Event type / occasion
+4. Vibe / atmosphere
+5. Color preference
+6. Date
+7. Location
+8. Guest count / scale
+
 Minimum info to collect before declaring done: event name, event type, approximate date, location (even vague), vibe/tone, color preference.
-Nice to have: guest count, RSVP link, special notes, photos.
+Nice to have: guest count, RSVP link, special notes.
 After 8 questions OR once you have the minimum, set done: true. Skip questions if the user already answered them.
 
 ALWAYS return valid JSON in exactly this format (no prose, no markdown fences):
@@ -1413,7 +1427,7 @@ ALWAYS return valid JSON in exactly this format (no prose, no markdown fences):
   "done": false,
   "question": {
     "id": "snake_case_unique_id",
-    "type": "text|radio|checkbox|mood-board|color|date|location|guest-count|toggle",
+    "type": "text|radio|checkbox|mood-board|color|date|location|guest-count|toggle|photo-upload",
     "label": "The question",
     "sublabel": "Optional helpful hint",
     "options": [{ "value": "val", "label": "Label", "emoji": "🎉", "color": "#hex" }],
@@ -1439,24 +1453,47 @@ Type rules:
 - "location": 3–4 options ("At a venue", "Outdoor space", "Virtual/online", "Still deciding") + other=true → text input.
 - "guest-count": exactly 5 options (Intimate <25, Small 25–75, Medium 75–300, Large 300+, Online only). No other.
 - "toggle": 2 options only (Yes / Not yet). Use for: RSVP link, logo, sponsors.
+- "photo-upload": no options needed. Use ONLY for the photos question (always first). Label should warmly invite them to share event photos using the upload button.
 Make options concrete and evocative, not generic.`;
 
-async function runEuConversation(session, eventHint) {
+async function suggestMoreOptions(session, questionId, questionLabel, questionType, multi, existingValues) {
+  if (!anthropic) return;
+  const typeHint = questionType === 'mood-board'
+    ? 'vibe/atmosphere mood options with emoji'
+    : multi ? 'multi-select checkbox options' : 'single-select radio options';
+  const system = `You generate additional question options for an event website questionnaire. Return ONLY a valid JSON array with no prose or markdown. Each element: {"value":"snake_case","label":"Display Label","emoji":"optional_emoji"}.`;
+  const prompt = `Generate 4 more ${typeHint} for the question: "${questionLabel}"\nAlready shown values (do NOT repeat): ${existingValues.join(', ') || 'none'}\nMake options concrete, evocative, and varied. No duplicates.`;
+  try {
+    const raw = await callClaudeMessages(CLAUDE_MODEL, system, [{ role: "user", content: prompt }], null, 512);
+    const options = safeParseJSON(raw);
+    if (!Array.isArray(options)) throw new Error("Expected array");
+    session.send({ type: 'eu-more-options', questionId, options, multi, questionType });
+  } catch (e) {
+    console.error("[EU] suggestMoreOptions parse error:", e.message);
+    session.send({ type: 'eu-more-options', questionId, options: [], multi, questionType });
+  }
+}
+
+async function runEuConversation(session, eventHint, genId = 0, startFromIndex = 0) {
   if (!anthropic) { session.euError("Claude API is not available."); return; }
-  if (session.aborted) return;
+  if (session.aborted || session.euGenId !== genId) return;
 
-  session.euHistory = [];
-  session.euImageAnalyses = [];
-  session.euContext = null;
+  if (startFromIndex === 0) {
+    session.euHistory = [];
+    session.euImageAnalyses = [];
+    session.euContext = null;
+    session.euHistorySnapshots = [];
 
-  session.euHistory.push({
-    role: "user",
-    content: `Someone wants to create an event website. They said: "${eventHint}"\n\nAsk your first question. Start with what's most important and missing. Be warm and excited for them.`,
-  });
+    session.euHistory.push({
+      role: "user",
+      content: `Someone wants to create an event website. They said: "${eventHint}"\n\nAsk your first question. Start with what's most important and missing. Be warm and excited for them.`,
+    });
+  }
 
-  for (let q = 0; q < 10; q++) {
-    if (session.aborted) return;
+  for (let q = startFromIndex; q < 10; q++) {
+    if (session.aborted || session.euGenId !== genId) return;
     const raw = await callClaudeMessages(CLAUDE_MODEL, EU_CONVERSATION_SYSTEM, session.euHistory, null, 2048);
+    if (session.euGenId !== genId) return; // Check after async call in case of restart
     session.euHistory.push({ role: "assistant", content: raw });
 
     let parsed;
@@ -1469,9 +1506,12 @@ async function runEuConversation(session, eventHint) {
 
     if (parsed.done) { session.euContext = parsed.context_so_far; return; }
 
+    // Save history snapshot before waiting for answer (enables undo to restore here)
+    session.euHistorySnapshots[q] = [...session.euHistory];
+
     session.euQuestion(parsed.question);
     const answer = await session.waitForEuAnswer();
-    if (session.aborted || answer === null) return;
+    if (session.euGenId !== genId || answer === null) return;
 
     const answerText = Array.isArray(answer) ? answer.join(", ") : String(answer);
     session.euHistory.push({
@@ -1837,6 +1877,30 @@ wss.on("connection", (ws) => {
       return;
     }
 
+    // ── EU suggest-more (non-blocking, can arrive while conversation waits) ──
+    if (msg.type === "eu-suggest-more") {
+      const { questionId, questionLabel, questionType, multi, existingValues } = msg;
+      suggestMoreOptions(session, questionId, questionLabel, questionType, multi, existingValues ?? [])
+        .catch((e) => console.error("[EU] suggest-more error:", e));
+      return;
+    }
+
+    // ── EU in-place answer edit (non-blocking) ───────────────────────────────
+    if (msg.type === "eu-update-answer") {
+      const { questionLabel, value } = msg;
+      const answerText = Array.isArray(value) ? value.join(", ") : String(value);
+      const target = (session.euHistory ?? []).find(
+        m => m.role === "user" && m.content.startsWith(`Answer to "${questionLabel}":`)
+      );
+      if (target) {
+        target.content = `Answer to "${questionLabel}": ${answerText}`;
+        session.euContext = (session.euHistory ?? [])
+          .filter(m => m.role === "user" && m.content.startsWith("Answer to"))
+          .map(m => m.content).join("\n") || session.euContext;
+      }
+      return;
+    }
+
     if (session.busy) {
       session.error("A task is already running. Please wait.");
       return;
@@ -1862,9 +1926,12 @@ wss.on("connection", (ws) => {
     // ── EU end-user pipeline ─────────────────────────────────────────────────
     if (msg.type === "eu-start") {
       if (!msg.eventHint?.trim()) return session.euError("Please describe your event first.");
+      session.euEventHint = msg.eventHint.trim();
+      if (!session.euGenId) session.euGenId = 0;
+      const newGenId = ++session.euGenId;
       session.busy = true;
-      runEuConversation(session, msg.eventHint.trim())
-        .then(() => { if (!session.aborted) return runEuBuild(session); })
+      runEuConversation(session, msg.eventHint.trim(), newGenId)
+        .then(() => { if (!session.aborted && session.euGenId === newGenId) return runEuBuild(session); })
         .catch((e) => { console.error("[WS] eu-start error:", e); session.euError(e.message); });
     }
 
@@ -1880,6 +1947,7 @@ wss.on("connection", (ws) => {
       runEuPublish(session)
         .catch((e) => { console.error("[WS] eu-publish error:", e); session.euError(e.message); });
     }
+
   });
 
   ws.on("close", () => console.log("[WS] client disconnected"));
