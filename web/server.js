@@ -7,6 +7,7 @@ import path from "path";
 import net from "net";
 import { spawn } from "child_process";
 import { fileURLToPath } from "url";
+import { createHash } from "crypto";
 import heicConvert from "heic-convert";
 import Anthropic from "@anthropic-ai/sdk";
 
@@ -71,10 +72,45 @@ async function deleteDeployment(id, url) {
   return data;
 }
 
+async function uploadVercelFile(buffer) {
+  if (!VERCEL_TOKEN) throw new Error("VERCEL_TOKEN is not set in .env");
+  const sha = createHash("sha1").update(buffer).digest("hex");
+  const url = VERCEL_TEAM_ID
+    ? `${API_BASE}/v2/files?teamId=${VERCEL_TEAM_ID}`
+    : `${API_BASE}/v2/files`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${VERCEL_TOKEN}`,
+      "Content-Type": "application/octet-stream",
+      "Content-Length": buffer.length.toString(),
+      "x-vercel-digest": sha,
+    },
+    body: buffer,
+  });
+  // 200 = uploaded, 409 = already exists — both are fine
+  if (!res.ok && res.status !== 409) {
+    const data = await res.json();
+    throw new Error(data?.error?.message ?? JSON.stringify(data));
+  }
+  return { sha, size: buffer.length };
+}
+
 async function createDeployment(name, files) {
+  // Upload each file individually to avoid Vercel's 10MB body limit, then
+  // reference them by SHA so the deployment payload stays small.
+  const fileRefs = await Promise.all(
+    files.map(async (f) => {
+      const buffer = f.encoding === "base64"
+        ? Buffer.from(f.data, "base64")
+        : Buffer.from(f.data, "utf-8");
+      const { sha, size } = await uploadVercelFile(buffer);
+      return { file: f.file, sha, size };
+    })
+  );
   const res = await vercelFetch("/v13/deployments", {
     method: "POST",
-    body: JSON.stringify({ name, files, projectSettings: { framework: null }, target: "production" }),
+    body: JSON.stringify({ name, files: fileRefs, projectSettings: { framework: null }, target: "production" }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error?.message ?? JSON.stringify(data));
