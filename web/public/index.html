@@ -751,6 +751,10 @@ textarea.form-control:focus, input.form-control:focus {
     <button id="nav-test" onclick="showView('test')">Test Sites</button>
     <button id="nav-generate" onclick="showView('generate')" class="active" style="color:#a78bfa">+ Generate</button>
   </nav>
+  <div style="display:flex;align-items:center;gap:0.75rem;margin-left:auto;padding-left:1rem;">
+    <span id="admin-user-display" style="font-size:0.8rem;color:#a1a1aa;"></span>
+    <button onclick="logout()" style="font-size:0.8rem;color:#a1a1aa;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);border-radius:6px;padding:0.3rem 0.7rem;cursor:pointer;font-family:inherit;">Log out</button>
+  </div>
 </header>
 
 <main>
@@ -961,6 +965,21 @@ textarea.form-control:focus, input.form-control:focus {
 <div class="toast-wrap" id="toast-wrap"></div>
 
 <script>
+// ── Auth gate ──────────────────────────────────────────────────────────────────
+(async function() {
+  const res = await fetch('/api/auth/me');
+  if (!res.ok) { window.location.replace('/login?next=/'); return; }
+  const { user } = await res.json();
+  if (!user || user.role !== 'admin') { window.location.replace('/login?next=/'); return; }
+  const el = document.getElementById('admin-user-display');
+  if (el) el.textContent = user.username;
+})();
+
+async function logout() {
+  await fetch('/api/auth/logout', { method: 'POST' });
+  window.location.replace('/login');
+}
+
 // ── State ──────────────────────────────────────────────────────────────────────
 let ws = null;
 

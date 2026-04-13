@@ -10,6 +10,11 @@ import { fileURLToPath } from "url";
 import { createHash } from "crypto";
 import heicConvert from "heic-convert";
 import Anthropic from "@anthropic-ai/sdk";
+import session from "express-session";
+import connectPgSimple from "connect-pg-simple";
+import bcrypt from "bcryptjs";
+import { pool, query, queryOne } from "./db/pool.js";
+import { requireAuth, requireAdmin, requireSiteOwner } from "./middleware/auth.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.join(__dirname, "..");
@@ -28,7 +33,6 @@ const BUILDER_MODEL = process.env.BUILDER_MODEL ?? "qwen2.5-coder:32b";
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY ?? null;
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL ?? "claude-sonnet-4-6";
 const TEST_SITES_DIR = process.env.TEST_SITES_DIR ?? path.join(ROOT_DIR, "test-sites");
-const REGISTRY_FILE = path.join(TEST_SITES_DIR, "registry.json");
 const PORT = process.env.PORT ?? 4000;
 
 const anthropic = ANTHROPIC_API_KEY ? new Anthropic({ apiKey: ANTHROPIC_API_KEY }) : null;
@@ -124,17 +128,32 @@ async function getDeploymentStatus(id) {
   return data;
 }
 
-// ── Registry helpers ───────────────────────────────────────────────────────────
+// ── Registry helpers (PostgreSQL-backed) ──────────────────────────────────────
 
-function loadRegistry() {
-  if (!fs.existsSync(REGISTRY_FILE)) return { sites: [] };
-  try { return JSON.parse(fs.readFileSync(REGISTRY_FILE, "utf-8")); }
-  catch { return { sites: [] }; }
+async function loadRegistry() {
+  try {
+    const sites = await query(
+      `SELECT name, port, pid, created_at AS "createdAt", status, vercel_url AS "vercelUrl"
+       FROM sites WHERE status != 'deleted' ORDER BY created_at`
+    );
+    return { sites };
+  } catch (e) {
+    console.error("[db] loadRegistry failed:", e.message);
+    return { sites: [] };
+  }
 }
 
-function saveRegistry(registry) {
-  fs.mkdirSync(TEST_SITES_DIR, { recursive: true });
-  fs.writeFileSync(REGISTRY_FILE, JSON.stringify(registry, null, 2));
+async function saveRegistryEntry(userId, siteName, port, pid) {
+  await query(
+    `INSERT INTO sites (user_id, name, port, pid, status)
+     VALUES ($1, $2, $3, $4, 'local')
+     ON CONFLICT (name) DO UPDATE SET port = $3, pid = $4`,
+    [userId, siteName, port, pid ?? null]
+  );
+}
+
+async function updateSitePid(siteName, pid) {
+  await query(`UPDATE sites SET pid = $1 WHERE name = $2`, [pid ?? null, siteName]);
 }
 
 function isProcessRunning(pid) {
@@ -151,8 +170,9 @@ function isPortAvailable(port) {
   });
 }
 
-async function nextAvailablePort(registry) {
-  const used = new Set(registry.sites.map((s) => s.port));
+async function nextAvailablePort() {
+  const rows = await query(`SELECT port FROM sites WHERE status != 'deleted'`);
+  const used = new Set(rows.map((r) => r.port));
   for (let p = 3001; p <= 3100; p++) {
     if (!used.has(p) && (await isPortAvailable(p))) return p;
   }
@@ -552,8 +572,11 @@ async function normalizeImage(img) {
 // ── Session (WebSocket state machine) ─────────────────────────────────────────
 
 class Session {
-  constructor(ws) {
+  constructor(ws, userId, userRole) {
     this.ws = ws;
+    this.userId = userId;
+    this.userRole = userRole;
+    this.chatSessionId = null; // UUID of active chat_sessions row
     this._resolve = null;
     this._euResolve = null;
     this.aborted = false;
@@ -570,9 +593,39 @@ class Session {
     this.euEventHint = null;
     ws.on("close", () => {
       this.aborted = true;
+      if (this.chatSessionId) this._persistState().catch(() => {});
       if (this._resolve) { this._resolve(null); this._resolve = null; }
       if (this._euResolve) { this._euResolve(null); this._euResolve = null; }
     });
+  }
+
+  _deriveState() {
+    if (this.euRawHtml) return "revision";
+    if (this.euContext) return "planning";
+    if (this.euHistory.length > 0) return "planning";
+    return "idle";
+  }
+
+  async _persistState() {
+    if (!this.chatSessionId) return;
+    try {
+      await query(
+        `UPDATE chat_sessions
+         SET state = $1, eu_context = $2, eu_raw_html = $3,
+             eu_brand_brief = $4, eu_gen_id = $5, updated_at = now()
+         WHERE id = $6`,
+        [
+          this._deriveState(),
+          this.euContext ?? null,
+          this.euRawHtml ?? null,
+          this.euBrandBrief ? JSON.stringify(this.euBrandBrief) : null,
+          this.euGenId,
+          this.chatSessionId,
+        ]
+      );
+    } catch (e) {
+      console.error("[db] _persistState failed:", e.message);
+    }
   }
 
   send(data) {
@@ -941,17 +994,16 @@ Fix ALL issues. If already excellent, return unchanged.`;
 
   // ── Save images + deploy ─────────────────────────────────────────────────────
   if (mode === "test") {
-    const registry = loadRegistry();
-    if (registry.sites.some((s) => s.name === projectName)) {
+    const existing = await queryOne(`SELECT id FROM sites WHERE name = $1`, [projectName]);
+    if (existing) {
       throw new Error(`A test deployment named "${projectName}" already exists. Delete it first.`);
     }
     const sitePath = path.join(TEST_SITES_DIR, projectName);
     writeSiteFiles(sitePath, refined, imageAnalyses);
 
-    const port = await nextAvailablePort(registry);
+    const port = await nextAvailablePort();
     const pid = startTestServer(sitePath, port);
-    registry.sites.push({ name: projectName, port, pid, createdAt: new Date().toISOString() });
-    saveRegistry(registry);
+    await saveRegistryEntry(session.userId, projectName, port, pid);
     await new Promise((r) => setTimeout(r, 600));
 
     const genEnd = new Date();
@@ -983,8 +1035,8 @@ Fix ALL issues. If already excellent, return unchanged.`;
 }
 
 async function runPush(session, name) {
-  const registry = loadRegistry();
-  const site = registry.sites.find((s) => s.name === name);
+  const { sites } = await loadRegistry();
+  const site = sites.find((s) => s.name === name);
   if (!site) throw new Error(`Test site "${name}" not found`);
 
   // n=3 triggers terminal mode on the client (n<=2 is chat/Q&A mode)
@@ -1324,17 +1376,16 @@ ${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}`;
   const projectName = sanitizeName(name);
 
   if (mode === "test") {
-    const registry = loadRegistry();
-    if (registry.sites.some((s) => s.name === projectName)) {
+    const existing = await queryOne(`SELECT id FROM sites WHERE name = $1`, [projectName]);
+    if (existing) {
       throw new Error(`A test deployment named "${projectName}" already exists. Delete it first.`);
     }
     const sitePath = path.join(TEST_SITES_DIR, projectName);
     writeSiteFiles(sitePath, html, imageAnalyses);
 
-    const port = await nextAvailablePort(registry);
+    const port = await nextAvailablePort();
     const pid = startTestServer(sitePath, port);
-    registry.sites.push({ name: projectName, port, pid, createdAt: new Date().toISOString() });
-    saveRegistry(registry);
+    await saveRegistryEntry(session.userId, projectName, port, pid);
     await new Promise((r) => setTimeout(r, 600));
 
     const genEnd = new Date();
@@ -1465,10 +1516,12 @@ async function processEuPhotos(session, files) {
         if (attempt === 2) console.error(`[EU] Vision error for ${img.filename}: ${e.message}`);
       }
     }
+    const finalAnalysis = analysis ?? { recommended_placement: "gallery", mood: "celebratory", dominant_colors: [], design_notes: "" };
     session.euImageAnalyses.push({
       filename: img.filename, data: img.data, mimeType: img.mimeType,
-      analysis: analysis ?? { recommended_placement: "gallery", mood: "celebratory", dominant_colors: [], design_notes: "" },
+      analysis: finalAnalysis,
     });
+    await saveImageAnalysisRecord(session.chatSessionId, { filename: img.filename, mimeType: img.mimeType, analysis: finalAnalysis }, i);
     session.euAnalyzing(i + 1, normalized.length);
   }
 }
@@ -1550,6 +1603,128 @@ async function suggestMoreOptions(session, questionId, questionLabel, questionTy
   }
 }
 
+// ── Chat session persistence helpers ──────────────────────────────────────────
+
+async function saveChatMessage(chatSessionId, role, content, questionData = null) {
+  try {
+    await query(
+      `INSERT INTO chat_messages (chat_session_id, role, content, question_data)
+       VALUES ($1, $2, $3::jsonb, $4::jsonb)`,
+      [chatSessionId, role, JSON.stringify(content), questionData ? JSON.stringify(questionData) : null]
+    );
+  } catch (e) {
+    console.error("[db] saveChatMessage failed:", e.message);
+  }
+}
+
+async function saveHistorySnapshot(chatSessionId, index, euHistory) {
+  try {
+    await query(
+      `INSERT INTO session_snapshots (chat_session_id, snapshot_index, eu_history)
+       VALUES ($1, $2, $3::jsonb)
+       ON CONFLICT (chat_session_id, snapshot_index) DO UPDATE SET eu_history = EXCLUDED.eu_history`,
+      [chatSessionId, index, JSON.stringify(euHistory)]
+    );
+  } catch (e) {
+    console.error("[db] saveHistorySnapshot failed:", e.message);
+  }
+}
+
+async function saveImageAnalysisRecord(chatSessionId, img, sortOrder) {
+  try {
+    await query(
+      `INSERT INTO image_analyses (chat_session_id, filename, mime_type, analysis, sort_order)
+       VALUES ($1, $2, $3, $4::jsonb, $5)`,
+      [chatSessionId, img.filename, img.mimeType ?? "image/jpeg", JSON.stringify(img.analysis ?? {}), sortOrder]
+    );
+  } catch (e) {
+    console.error("[db] saveImageAnalysisRecord failed:", e.message);
+  }
+}
+
+async function loadOrCreateChatSession(session) {
+  try {
+    // Look for an existing non-idle chat session for this user
+    const existing = await queryOne(
+      `SELECT cs.id, cs.state, cs.eu_context, cs.eu_raw_html, cs.eu_brand_brief,
+              cs.eu_gen_id, cs.event_hint, s.name AS site_name
+       FROM chat_sessions cs
+       LEFT JOIN sites s ON s.id = cs.site_id
+       WHERE cs.user_id = $1 AND cs.state != 'idle'
+       ORDER BY cs.updated_at DESC LIMIT 1`,
+      [session.userId]
+    );
+
+    if (existing) {
+      session.chatSessionId = existing.id;
+      session.euContext = existing.eu_context ?? null;
+      session.euRawHtml = existing.eu_raw_html ?? null;
+      session.euBrandBrief = existing.eu_brand_brief ?? null;
+      session.euGenId = existing.eu_gen_id ?? 0;
+      session.euEventHint = existing.event_hint ?? null;
+      if (existing.site_name) session.euSiteName = existing.site_name;
+
+      // Rebuild euHistory from saved messages
+      const messages = await query(
+        `SELECT role, content, question_data FROM chat_messages
+         WHERE chat_session_id = $1 ORDER BY created_at`,
+        [existing.id]
+      );
+      session.euHistory = messages.map((m) => ({
+        role: m.role,
+        content: typeof m.content === "string" ? JSON.parse(m.content) : m.content,
+      }));
+
+      // Rebuild euHistorySnapshots
+      const snapshots = await query(
+        `SELECT snapshot_index, eu_history FROM session_snapshots
+         WHERE chat_session_id = $1 ORDER BY snapshot_index`,
+        [existing.id]
+      );
+      session.euHistorySnapshots = [];
+      for (const snap of snapshots) {
+        const hist = typeof snap.eu_history === "string" ? JSON.parse(snap.eu_history) : snap.eu_history;
+        session.euHistorySnapshots[snap.snapshot_index] = hist;
+      }
+
+      // Rebuild image analyses (metadata only, no base64)
+      const analyses = await query(
+        `SELECT filename, mime_type, analysis FROM image_analyses
+         WHERE chat_session_id = $1 ORDER BY sort_order`,
+        [existing.id]
+      );
+      session.euImageAnalyses = analyses.map((a) => ({
+        filename: a.filename,
+        mimeType: a.mime_type,
+        data: null, // base64 not stored in DB
+        analysis: typeof a.analysis === "string" ? JSON.parse(a.analysis) : a.analysis,
+      }));
+
+      // Send resume payload to client
+      const sitePreviewUrl = existing.site_name ? `/preview/${existing.site_name}/` : null;
+      session.send({
+        type: "eu-resume",
+        state: existing.state,
+        euHistory: session.euHistory,
+        sitePreviewUrl,
+        eventHint: existing.event_hint ?? null,
+      });
+      console.log(`[WS] Resumed chat session ${existing.id} (state: ${existing.state}) for user ${session.userId}`);
+    } else {
+      // Create a fresh chat session row
+      const row = await queryOne(
+        `INSERT INTO chat_sessions (user_id, state) VALUES ($1, 'idle') RETURNING id`,
+        [session.userId]
+      );
+      session.chatSessionId = row.id;
+      console.log(`[WS] Created new chat session ${row.id} for user ${session.userId}`);
+    }
+  } catch (e) {
+    console.error("[db] loadOrCreateChatSession failed:", e.message);
+    // Don't crash the WS connection — just proceed without persistence
+  }
+}
+
 async function runEuConversation(session, eventHint, genId = 0, startFromIndex = 0) {
   if (!anthropic) { session.euError("Claude API is not available."); return; }
   if (session.aborted || session.euGenId !== genId) return;
@@ -1560,10 +1735,22 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
     session.euContext = null;
     session.euHistorySnapshots = [];
 
-    session.euHistory.push({
-      role: "user",
-      content: `Someone wants to create an event website. They said: "${eventHint}"\n\nAsk your first question. Start with what's most important and missing. Be warm and excited for them.`,
-    });
+    // Reset DB state for a fresh conversation
+    if (session.chatSessionId) {
+      await query(
+        `UPDATE chat_sessions SET state = 'planning', event_hint = $1, eu_gen_id = $2,
+         eu_context = NULL, eu_raw_html = NULL, eu_brand_brief = NULL, updated_at = now()
+         WHERE id = $3`,
+        [eventHint, genId, session.chatSessionId]
+      );
+      await query(`DELETE FROM chat_messages WHERE chat_session_id = $1`, [session.chatSessionId]);
+      await query(`DELETE FROM session_snapshots WHERE chat_session_id = $1`, [session.chatSessionId]);
+      await query(`DELETE FROM image_analyses WHERE chat_session_id = $1`, [session.chatSessionId]);
+    }
+
+    const initialMsg = `Someone wants to create an event website. They said: "${eventHint}"\n\nAsk your first question. Start with what's most important and missing. Be warm and excited for them.`;
+    session.euHistory.push({ role: "user", content: initialMsg });
+    await saveChatMessage(session.chatSessionId, "user", initialMsg);
   }
 
   for (let q = startFromIndex; q < 11; q++) {
@@ -1580,20 +1767,28 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
       return;
     }
 
-    if (parsed.done) { session.euContext = parsed.context_so_far; return; }
+    // Persist assistant message with structured question data
+    await saveChatMessage(session.chatSessionId, "assistant", raw, parsed.done ? null : parsed.question);
+
+    if (parsed.done) {
+      session.euContext = parsed.context_so_far;
+      await session._persistState();
+      return;
+    }
 
     // Save history snapshot before waiting for answer (enables undo to restore here)
     session.euHistorySnapshots[q] = [...session.euHistory];
+    await saveHistorySnapshot(session.chatSessionId, q, session.euHistory);
 
     session.euQuestion(parsed.question);
     const answer = await session.waitForEuAnswer();
     if (session.euGenId !== genId || answer === null) return;
 
     const answerText = Array.isArray(answer) ? answer.join(", ") : String(answer);
-    session.euHistory.push({
-      role: "user",
-      content: `Answer to "${parsed.question.label}": ${answerText}${parsed.context_so_far ? `\n\n[Summary so far: ${parsed.context_so_far}]` : ""}`,
-    });
+    const userMsg = `Answer to "${parsed.question.label}": ${answerText}${parsed.context_so_far ? `\n\n[Summary so far: ${parsed.context_so_far}]` : ""}`;
+    session.euHistory.push({ role: "user", content: userMsg });
+    await saveChatMessage(session.chatSessionId, "user", userMsg);
+    await session._persistState();
   }
 
   // Hit max questions — extract context from history
@@ -1601,6 +1796,7 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
     .filter((m) => m.role === "user" && m.content.startsWith("Answer to"))
     .map((m) => m.content)
     .join("\n") || `Event: ${eventHint}`;
+  await session._persistState();
 }
 
 async function runEuBuild(session) {
@@ -1758,14 +1954,24 @@ Alt text on every <img>.${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}
   const siteName = sanitizeName(nameSeed);
   session.euSiteName = siteName;
 
-  const registry = loadRegistry();
   const sitePath = path.join(TEST_SITES_DIR, siteName);
   writeSiteFiles(sitePath, html, imageAnalyses);
 
-  const port = await nextAvailablePort(registry);
+  const port = await nextAvailablePort();
   const pid = startTestServer(sitePath, port);
-  registry.sites.push({ name: siteName, port, pid, createdAt: new Date().toISOString() });
-  saveRegistry(registry);
+  await saveRegistryEntry(session.userId, siteName, port, pid);
+
+  // Link site to the chat session
+  if (session.chatSessionId) {
+    const siteRow = await queryOne(`SELECT id FROM sites WHERE name = $1`, [siteName]);
+    if (siteRow) {
+      await query(
+        `UPDATE chat_sessions SET site_id = $1, state = 'revision', eu_raw_html = $2, eu_brand_brief = $3, updated_at = now() WHERE id = $4`,
+        [siteRow.id, html, session.euBrandBrief ? JSON.stringify(session.euBrandBrief) : null, session.chatSessionId]
+      );
+    }
+  }
+
   await new Promise((r) => setTimeout(r, 600));
 
   session.euBuilding("Almost there...");
@@ -1811,9 +2017,15 @@ Rules:
 
   session.euRawHtml = applyEuPatch(session.euRawHtml, patchArray);
 
-  // Re-write test site files
+  // Re-write test site files and persist updated HTML
   const sitePath = path.join(TEST_SITES_DIR, session.euSiteName);
   writeSiteFiles(sitePath, session.euRawHtml, session.euImageAnalyses);
+  if (session.chatSessionId) {
+    await query(
+      `UPDATE chat_sessions SET eu_raw_html = $1, updated_at = now() WHERE id = $2`,
+      [session.euRawHtml, session.chatSessionId]
+    );
+  }
 
   session.euPatchApplied(`/preview/${session.euSiteName}/`);
 }
@@ -1842,17 +2054,115 @@ async function runEuPublish(session) {
 
 const app = express();
 app.use(express.json());
+
+// ── Session middleware ─────────────────────────────────────────────────────────
+const PgSession = connectPgSimple(session);
+const sessionMiddleware = session({
+  store: new PgSession({
+    pool,
+    tableName: "http_sessions",
+    pruneSessionInterval: 900,
+  }),
+  secret: process.env.SESSION_SECRET ?? "dev-secret-change-in-production",
+  resave: false,
+  saveUninitialized: false,
+  rolling: true,
+  cookie: {
+    maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
+    httpOnly: true,
+    sameSite: "strict",
+    secure: process.env.SECURE_COOKIES === "true",
+  },
+});
+app.use(sessionMiddleware);
+
+// ── Static + page routes ───────────────────────────────────────────────────────
 app.use(express.static(path.join(__dirname, "public")));
 
-app.get("/create", (req, res) => res.sendFile(path.join(__dirname, "public", "create.html")));
+app.get("/login", (req, res) => res.sendFile(path.join(__dirname, "public", "login.html")));
+app.get("/create", requireAuth, (req, res) => res.sendFile(path.join(__dirname, "public", "create.html")));
+app.get("/", requireAdmin, (req, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
 
-// Production deployments
-app.get("/api/deployments", async (req, res) => {
+// ── Auth routes ────────────────────────────────────────────────────────────────
+
+app.post("/api/auth/signup", async (req, res) => {
+  try {
+    const { email, username, password } = req.body ?? {};
+    if (!email?.trim() || !username?.trim() || !password) {
+      return res.status(400).json({ error: "email, username and password are required" });
+    }
+    if (password.length < 8) return res.status(400).json({ error: "Password must be at least 8 characters" });
+
+    const existing = await queryOne(
+      `SELECT id FROM users WHERE email = $1 OR username = $2`,
+      [email.trim().toLowerCase(), username.trim()]
+    );
+    if (existing) return res.status(409).json({ error: "Email or username already taken" });
+
+    const hash = await bcrypt.hash(password, 12);
+    const user = await queryOne(
+      `INSERT INTO users (email, username, password_hash, role) VALUES ($1, $2, $3, 'user') RETURNING id, email, username, role`,
+      [email.trim().toLowerCase(), username.trim(), hash]
+    );
+    req.session.userId = user.id;
+    req.session.role = user.role;
+    req.session.save((err) => {
+      if (err) return res.status(500).json({ error: "Session save failed" });
+      res.json({ ok: true, user: { id: user.id, email: user.email, username: user.username, role: user.role } });
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/api/auth/login", async (req, res) => {
+  try {
+    const { email, password } = req.body ?? {};
+    if (!email?.trim() || !password) return res.status(400).json({ error: "email and password are required" });
+
+    const user = await queryOne(
+      `SELECT id, email, username, password_hash, role FROM users WHERE email = $1`,
+      [email.trim().toLowerCase()]
+    );
+    if (!user) return res.status(401).json({ error: "Invalid email or password" });
+
+    const valid = await bcrypt.compare(password, user.password_hash);
+    if (!valid) return res.status(401).json({ error: "Invalid email or password" });
+
+    req.session.userId = user.id;
+    req.session.role = user.role;
+    req.session.save((err) => {
+      if (err) return res.status(500).json({ error: "Session save failed" });
+      res.json({ ok: true, user: { id: user.id, email: user.email, username: user.username, role: user.role } });
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/api/auth/logout", (req, res) => {
+  req.session.destroy((err) => {
+    if (err) return res.status(500).json({ error: "Could not log out" });
+    res.clearCookie("connect.sid");
+    res.json({ ok: true });
+  });
+});
+
+app.get("/api/auth/me", async (req, res) => {
+  if (!req.session?.userId) return res.status(401).json({ user: null });
+  try {
+    const user = await queryOne(
+      `SELECT id, email, username, role FROM users WHERE id = $1`,
+      [req.session.userId]
+    );
+    if (!user) return res.status(401).json({ user: null });
+    res.json({ user });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Production deployments ─────────────────────────────────────────────────────
+app.get("/api/deployments", requireAdmin, async (req, res) => {
   try { res.json(await listProductionDeployments()); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.delete("/api/deployments/:id", async (req, res) => {
+app.delete("/api/deployments/:id", requireAdmin, async (req, res) => {
   try {
     const info = await getDeploymentStatus(req.params.id);
     const state = info?.readyState ?? info?.state ?? "";
@@ -1864,64 +2174,67 @@ app.delete("/api/deployments/:id", async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// Capabilities
-app.get("/api/capabilities", (req, res) => {
+// ── Capabilities ───────────────────────────────────────────────────────────────
+app.get("/api/capabilities", requireAuth, (req, res) => {
   res.json({ claudeAvailable: !!anthropic });
 });
 
-// Test sites
-app.get("/api/test-sites", (req, res) => {
-  const registry = loadRegistry();
-  res.json(registry.sites.map((s) => ({ ...s, running: isProcessRunning(s.pid) })));
+// ── Test sites ─────────────────────────────────────────────────────────────────
+app.get("/api/test-sites", requireAdmin, async (req, res) => {
+  try {
+    const { sites } = await loadRegistry();
+    res.json(sites.map((s) => ({ ...s, running: isProcessRunning(s.pid) })));
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post("/api/test-sites/:name/start", async (req, res) => {
+app.post("/api/test-sites/:name/start", requireAdmin, async (req, res) => {
   try {
-    const registry = loadRegistry();
-    const site = registry.sites.find((s) => s.name === req.params.name);
+    const { sites } = await loadRegistry();
+    const site = sites.find((s) => s.name === req.params.name);
     if (!site) return res.status(404).json({ error: "Not found" });
     if (isProcessRunning(site.pid)) return res.json({ ok: true, port: site.port });
     const sitePath = path.join(TEST_SITES_DIR, site.name);
     if (!fs.existsSync(sitePath)) return res.status(404).json({ error: "Site files not found" });
     let port = site.port;
-    if (!(await isPortAvailable(port))) port = await nextAvailablePort(registry);
+    if (!(await isPortAvailable(port))) port = await nextAvailablePort();
     const pid = startTestServer(sitePath, port);
-    site.pid = pid; site.port = port;
-    saveRegistry(registry);
+    await updateSitePid(site.name, pid);
+    await query(`UPDATE sites SET port = $1 WHERE name = $2`, [port, site.name]);
     await new Promise((r) => setTimeout(r, 600));
     res.json({ ok: true, port });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post("/api/test-sites/:name/stop", (req, res) => {
+app.post("/api/test-sites/:name/stop", requireAdmin, async (req, res) => {
   try {
-    const registry = loadRegistry();
-    const site = registry.sites.find((s) => s.name === req.params.name);
+    const site = await queryOne(`SELECT pid FROM sites WHERE name = $1 AND status != 'deleted'`, [req.params.name]);
     if (!site) return res.status(404).json({ error: "Not found" });
     if (isProcessRunning(site.pid)) { try { process.kill(site.pid); } catch {} }
-    site.pid = null;
-    saveRegistry(registry);
+    await updateSitePid(req.params.name, null);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.delete("/api/test-sites/:name", (req, res) => {
+app.delete("/api/test-sites/:name", requireAuth, requireSiteOwner, async (req, res) => {
   try {
-    const registry = loadRegistry();
-    const site = registry.sites.find((s) => s.name === req.params.name);
+    const site = await queryOne(`SELECT pid, name FROM sites WHERE name = $1`, [req.params.name]);
     if (!site) return res.status(404).json({ error: "Not found" });
     if (isProcessRunning(site.pid)) { try { process.kill(site.pid); } catch {} }
     const sitePath = path.join(TEST_SITES_DIR, site.name);
     if (fs.existsSync(sitePath)) fs.rmSync(sitePath, { recursive: true, force: true });
-    registry.sites = registry.sites.filter((s) => s.name !== site.name);
-    saveRegistry(registry);
+    await query(`UPDATE sites SET status = 'deleted', pid = NULL WHERE name = $1`, [site.name]);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// Preview test sites directly (no separate server needed in web UI)
-app.use("/preview/:name", (req, res) => {
+// ── Preview test sites ─────────────────────────────────────────────────────────
+app.use("/preview/:name", requireAuth, async (req, res) => {
   const name = sanitizeName(req.params.name);
+  // Non-admins can only preview their own sites
+  if (req.session.role !== "admin") {
+    const site = await queryOne(`SELECT user_id FROM sites WHERE name = $1 AND status != 'deleted'`, [name]);
+    if (!site || site.user_id !== req.session.userId) return res.status(403).send("Forbidden");
+  }
   const sitePath = path.join(TEST_SITES_DIR, name);
   if (!fs.existsSync(sitePath)) return res.status(404).send("Test site not found");
   const filePath = req.path === "/" ? "/index.html" : req.path;
@@ -1934,14 +2247,33 @@ app.use("/preview/:name", (req, res) => {
 // ── WebSocket ──────────────────────────────────────────────────────────────────
 
 const server = createServer(app);
-const wss = new WebSocketServer({ server, maxPayload: 100 * 1024 * 1024 }); // 100MB for image uploads
+const wss = new WebSocketServer({ noServer: true, maxPayload: 100 * 1024 * 1024 }); // 100MB for image uploads
 
-wss.on("connection", (ws) => {
-  console.log("[WS] client connected");
-  const session = new Session(ws);
+// Authenticate WS upgrade using the express-session cookie
+server.on("upgrade", (req, socket, head) => {
+  sessionMiddleware(req, {}, () => {
+    if (!req.session?.userId) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit("connection", ws, req);
+    });
+  });
+});
+
+wss.on("connection", (ws, req) => {
+  const userId = req.session.userId;
+  const userRole = req.session.role;
+  console.log("[WS] client connected, userId:", userId);
+  const session = new Session(ws, userId, userRole);
 
   // Tell client what providers are available
   session.send({ type: "capabilities", claudeAvailable: !!anthropic });
+
+  // Load or create the user's persistent chat session
+  loadOrCreateChatSession(session).catch((e) => console.error("[WS] loadOrCreateChatSession error:", e));
 
   ws.on("message", (raw) => {
     let msg;
@@ -2040,7 +2372,7 @@ wss.on("connection", (ws) => {
 
   });
 
-  ws.on("close", () => console.log("[WS] client disconnected"));
+  ws.on("close", () => console.log("[WS] client disconnected, userId:", userId));
 });
 
 // ── Start ──────────────────────────────────────────────────────────────────────

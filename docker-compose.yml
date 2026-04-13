@@ -1,8 +1,30 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: pooflife
+      POSTGRES_USER: pooflife
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # Schema is applied automatically on first run
+      - ./web/db/schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pooflife"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "5432:5432"
+
   web:
     build:
       context: .
       dockerfile: web/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "4000:4000"
     volumes:
@@ -14,7 +36,13 @@ services:
       PORT: "4000"
       OLLAMA_BASE: "http://host.docker.internal:11434"
       TEST_SITES_DIR: "/app/test-sites"
+      DATABASE_URL: "postgresql://pooflife:${POSTGRES_PASSWORD}@postgres:5432/pooflife"
+      SESSION_SECRET: "${SESSION_SECRET}"
+      NODE_ENV: "production"
     extra_hosts:
       # Allows container to reach host Ollama on Linux
       - "host.docker.internal:host-gateway"
     restart: unless-stopped
+
+volumes:
+  postgres_data:

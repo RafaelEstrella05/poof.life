@@ -1,0 +1,86 @@
+-- poof.life PostgreSQL schema
+-- Run once on a fresh database (or apply via docker-entrypoint-initdb.d).
+
+-- ── Users ──────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS users (
+  id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  email         TEXT        NOT NULL UNIQUE,
+  username      TEXT        NOT NULL UNIQUE,
+  password_hash TEXT        NOT NULL,
+  role          TEXT        NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ── Express session storage (managed by connect-pg-simple) ─────────────────────
+CREATE TABLE IF NOT EXISTS http_sessions (
+  sid     VARCHAR     NOT NULL PRIMARY KEY,
+  sess    JSON        NOT NULL,
+  expire  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS http_sessions_expire_idx ON http_sessions (expire);
+
+-- ── Sites (replaces test-sites/registry.json) ─────────────────────────────────
+CREATE TABLE IF NOT EXISTS sites (
+  id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name        TEXT        NOT NULL UNIQUE,
+  port        INTEGER,
+  pid         INTEGER,
+  status      TEXT        NOT NULL DEFAULT 'local'
+                          CHECK (status IN ('local', 'published', 'deleted')),
+  vercel_url  TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS sites_user_id_idx ON sites (user_id);
+
+-- ── Chat sessions ──────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS chat_sessions (
+  id             UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id        UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  site_id        UUID        REFERENCES sites(id) ON DELETE SET NULL,
+  event_hint     TEXT,
+  state          TEXT        NOT NULL DEFAULT 'idle'
+                             CHECK (state IN ('idle', 'planning', 'building', 'revision', 'done')),
+  eu_context     TEXT,
+  eu_raw_html    TEXT,
+  eu_brand_brief JSONB,
+  eu_gen_id      INTEGER     NOT NULL DEFAULT 0,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS chat_sessions_user_id_idx ON chat_sessions (user_id);
+CREATE INDEX IF NOT EXISTS chat_sessions_updated_at_idx ON chat_sessions (updated_at DESC);
+
+-- ── Chat messages (full conversation history) ─────────────────────────────────
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  chat_session_id UUID        NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  role            TEXT        NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+  content         JSONB       NOT NULL,
+  question_data   JSONB,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS chat_messages_session_idx ON chat_messages (chat_session_id, created_at);
+
+-- ── Image analyses (per chat session; base64 NOT stored here) ─────────────────
+CREATE TABLE IF NOT EXISTS image_analyses (
+  id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  chat_session_id UUID        NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  filename        TEXT        NOT NULL,
+  mime_type       TEXT        NOT NULL DEFAULT 'image/jpeg',
+  analysis        JSONB       NOT NULL,
+  sort_order      INTEGER     NOT NULL DEFAULT 0,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS image_analyses_session_idx ON image_analyses (chat_session_id);
+
+-- ── History snapshots (undo support; was session.euHistorySnapshots[]) ─────────
+CREATE TABLE IF NOT EXISTS session_snapshots (
+  id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  chat_session_id UUID        NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  snapshot_index  INTEGER     NOT NULL,
+  eu_history      JSONB       NOT NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (chat_session_id, snapshot_index)
+);
+CREATE INDEX IF NOT EXISTS session_snapshots_session_idx ON session_snapshots (chat_session_id);

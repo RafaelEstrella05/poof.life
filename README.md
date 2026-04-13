@@ -124,6 +124,101 @@ Deployment live at: https://hello-world-agent-xxxxxxxxxxxx.vercel.app
 
 ---
 
+## Web App — Docker Setup
+
+The web app requires **PostgreSQL**. The easiest way to run it is with Docker Compose, which starts both the app and a Postgres instance.
+
+### Prerequisites
+
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows/Mac) or Docker Engine (Linux)
+- A `.env` file in the project root (see below)
+
+### 1. Configure `.env`
+
+Add these variables to your existing `.env` file (or copy `.env.example` if one exists):
+
+```env
+# PostgreSQL
+POSTGRES_PASSWORD=changeme
+DATABASE_URL=postgresql://pooflife:changeme@postgres:5432/pooflife
+
+# Session security — generate with:
+# node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+SESSION_SECRET=your_64_char_random_hex_string
+
+# Admin account (used by seed script)
+ADMIN_EMAIL=admin@poof.life
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=your_secure_admin_password
+
+# Existing keys
+ANTHROPIC_API_KEY=...
+VERCEL_TOKEN=...
+```
+
+> **Local development** (without Docker): set `DATABASE_URL` to point to a local Postgres instance, e.g. `postgresql://postgres:postgres@localhost:5432/pooflife`.
+
+### 2. Start with Docker Compose
+
+```bash
+# Start Postgres + web app
+docker compose up
+
+# Or run in the background
+docker compose up -d
+```
+
+The first time, Docker pulls `postgres:16-alpine` and automatically runs `web/db/schema.sql` to create all tables.
+
+The app is available at **http://localhost:4000**.
+
+### 3. Seed the admin user
+
+Run this once after the containers are up:
+
+```bash
+# Inside the running container:
+docker compose exec web node web/db/seed.js
+
+# Or from your host machine (with DATABASE_URL pointing to localhost:5432):
+node web/db/seed.js
+```
+
+### 4. Migrate existing test sites (if upgrading)
+
+If you have sites in `test-sites/registry.json` from before this update, import them:
+
+```bash
+docker compose exec web node web/db/migrate-registry.js
+```
+
+This assigns all existing sites to the admin user.
+
+### 5. Stop / reset
+
+```bash
+# Stop containers (preserves data)
+docker compose down
+
+# Stop and delete all data (including Postgres volume)
+docker compose down -v
+```
+
+### Deploying to a hosted Postgres
+
+The app reads `DATABASE_URL` at startup — swap in any Postgres connection string:
+
+| Provider | Example `DATABASE_URL` |
+|----------|------------------------|
+| Supabase | `postgresql://postgres:[password]@db.[ref].supabase.co:5432/postgres` |
+| Neon | `postgresql://[user]:[password]@[host]/[db]?sslmode=require` |
+| Railway | Provided in Railway dashboard |
+| Render | Provided in Render dashboard |
+
+Add `?sslmode=require` when connecting to hosted providers that require TLS.
+
+---
+
 ## Image Analyzer
 
 Scans event photo folders, runs each image through a local Ollama vision model, and stores structured design-ready descriptions in SQLite. Results are browsable in a dark-theme viewer.

@@ -236,7 +236,8 @@
     <span style="font-family:'Playfair Display',serif;font-size:1.1rem;color:var(--brand);font-weight:700;">poof.life ✦</span>
     <div style="display:flex;gap:0.75rem;align-items:center;">
       <button id="preview-toggle" onclick="toggleMobilePreview()" style="font-size:0.8rem;color:var(--text-muted);background:none;border:1.5px solid var(--border);border-radius:8px;padding:0.35rem 0.75rem;cursor:pointer;font-family:inherit;">Preview</button>
-      <a href="/" style="font-size:0.8rem;color:var(--text-muted);text-decoration:none;">Admin →</a>
+      <span id="user-display" style="font-size:0.8rem;color:var(--text-muted);"></span>
+      <button onclick="logout()" style="font-size:0.8rem;color:var(--text-muted);background:none;border:1.5px solid var(--border);border-radius:8px;padding:0.35rem 0.75rem;cursor:pointer;font-family:inherit;">Log out</button>
     </div>
   </header>
 
@@ -298,6 +299,30 @@
 </div>
 
 <script>
+
+// ── Auth ────────────────────────────────────────────────────────────────────────
+(async function() {
+
+
+  const res = await fetch('/api/auth/me');
+  if (!res.ok) {
+    window.location.replace('/login?next=/create');
+    return;
+  }
+  const { user } = await res.json();
+  if (!user) { window.location.replace('/login?next=/create'); return; }
+  const el = document.getElementById('user-display');
+  if (el) el.textContent = user.username;
+
+  // Eagerly connect WS to check for a resumable session
+  connect();
+})();
+
+async function logout() {
+  await fetch('/api/auth/logout', { method: 'POST' });
+  window.location.replace('/login');
+}
+
 // ── State ───────────────────────────────────────────────────────────────────────
 let ws = null;
 let phase = 'idle'; // idle | planning | analyzing | building | revision | revising
@@ -319,8 +344,16 @@ function connect() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(`${proto}//${location.host}`);
   ws.addEventListener('message', (e) => handleMessage(JSON.parse(e.data)));
-  ws.addEventListener('close', () => {
-    if (phase !== 'idle') addMsg('system', 'Connection lost. Please refresh the page.');
+  ws.addEventListener('close', (e) => {
+    if (phase !== 'idle') {
+      addMsg('system', 'Connection lost. Please refresh the page.');
+    } else if (e.code === 1006 || e.code === 4001) {
+      // 1006 = abnormal close (server rejected), 4001 = auth failure
+      addMsg('system', 'Could not connect to server. Please refresh the page or log in again.');
+    }
+  });
+  ws.addEventListener('error', () => {
+    console.error('[WS] connection error');
   });
 }
 
@@ -330,6 +363,9 @@ function send(data) {
 
 function handleMessage(msg) {
   switch (msg.type) {
+    case 'eu-resume':
+      handleResume(msg);
+      break;
     case 'eu-question':
       setPhase('planning');
       renderQuestion(msg.question);
@@ -377,6 +413,51 @@ function handleMessage(msg) {
       setPhase(phase === 'building' || phase === 'revising' ? 'revision' : 'planning');
       addMsg('system', `⚠ ${msg.message}`);
       break;
+  }
+}
+
+// ── Session resume ────────────────────────────────────────────────────────────────
+function handleResume(msg) {
+  if (!msg.state || msg.state === 'idle') return; // nothing to resume
+
+  hideLanding();
+
+  // Restore conversation history from saved messages
+  if (Array.isArray(msg.euHistory)) {
+    // Reconstruct Q&A pairs for display
+    const pairs = [];
+    for (const m of msg.euHistory) {
+      if (m.role === 'assistant') {
+        let q = null;
+        try {
+          const parsed = typeof m.content === 'string' ? JSON.parse(m.content) : m.content;
+          if (parsed?.question?.label) q = parsed.question;
+        } catch {}
+        pairs.push({ type: 'ai', question: q });
+      } else if (m.role === 'user' && pairs.length > 0) {
+        const last = pairs[pairs.length - 1];
+        if (last.type === 'ai') last.answer = m.content;
+      }
+    }
+    for (const pair of pairs) {
+      if (pair.question?.label && pair.answer) {
+        const answerText = typeof pair.answer === 'string'
+          ? pair.answer.replace(/^Answer to "[^"]+": /, '').replace(/\n\n\[Summary.*$/s, '')
+          : String(pair.answer);
+        addQAMsg(pair.question.label, answerText, () => {});
+      }
+    }
+  }
+
+  if (msg.state === 'revision' && msg.sitePreviewUrl) {
+    setPhase('revision');
+    showPreview(msg.sitePreviewUrl);
+    addMsg('ai', 'Welcome back! Your site is right where you left it. What would you like to change?');
+    document.getElementById('publish-btn').disabled = false;
+  } else if (msg.state === 'planning' || msg.state === 'building') {
+    setPhase('planning');
+    addMsg('ai', "Welcome back! Let's continue where we left off.");
+    // Server will send the next eu-question automatically
   }
 }
 
@@ -1193,23 +1274,30 @@ function publishSite() {
 }
 
 // ── Landing screen ────────────────────────────────────────────────────────────────
+function hideLanding() {
+  const landing = document.getElementById('landing');
+  landing.classList.add('hidden');
+  setTimeout(() => { landing.style.display = 'none'; }, 300);
+}
+
 function startFromHint(hint) {
   if (!hint?.trim()) return;
 
   // Hide landing
-  document.getElementById('landing').classList.add('hidden');
-  setTimeout(() => { document.getElementById('landing').style.display = 'none'; }, 300);
+  hideLanding();
 
   // Enable basic input area (will be locked properly by phase logic)
   addMsg('ai', `Great! Let's build your event website. I'll ask you a few quick questions to get started. 🎉`);
 
-  // Connect and start
+  // WS is already connected (eagerly on page load); just send eu-start
   currentEventHint = hint.trim();
   questionHistory = [];
-  connect();
-  setTimeout(() => {
+  if (!ws || ws.readyState !== 1) {
+    connect();
+    setTimeout(() => { send({ type: 'eu-start', eventHint: hint }); }, 400);
+  } else {
     send({ type: 'eu-start', eventHint: hint });
-  }, 400);
+  }
 }
 
 document.getElementById('hint-btn').addEventListener('click', () => {
