@@ -586,6 +586,7 @@ class Session {
     this.euHistorySnapshots = [];
     this.euImageAnalyses = [];
     this.euSiteName = null;
+    this.euSiteId = null;
     this.euContext = null;
     this.euRawHtml = null;
     this.euBrandBrief = null;
@@ -612,14 +613,15 @@ class Session {
       await query(
         `UPDATE chat_sessions
          SET state = $1, eu_context = $2, eu_raw_html = $3,
-             eu_brand_brief = $4, eu_gen_id = $5, updated_at = now()
-         WHERE id = $6`,
+             eu_brand_brief = $4, eu_gen_id = $5, site_id = $6, updated_at = now()
+         WHERE id = $7`,
         [
           this._deriveState(),
           this.euContext ?? null,
           this.euRawHtml ?? null,
           this.euBrandBrief ? JSON.stringify(this.euBrandBrief) : null,
           this.euGenId,
+          this.euSiteId ?? null,
           this.chatSessionId,
         ]
       );
@@ -1649,7 +1651,7 @@ async function loadOrCreateChatSession(session, specificId = null) {
     const existing = specificId
       ? await queryOne(
           `SELECT cs.id, cs.state, cs.eu_context, cs.eu_raw_html, cs.eu_brand_brief,
-                  cs.eu_gen_id, cs.event_hint, s.name AS site_name
+                  cs.eu_gen_id, cs.event_hint, cs.site_id, s.name AS site_name
            FROM chat_sessions cs
            LEFT JOIN sites s ON s.id = cs.site_id
            WHERE cs.id = $1 AND cs.user_id = $2`,
@@ -1657,7 +1659,7 @@ async function loadOrCreateChatSession(session, specificId = null) {
         )
       : await queryOne(
           `SELECT cs.id, cs.state, cs.eu_context, cs.eu_raw_html, cs.eu_brand_brief,
-                  cs.eu_gen_id, cs.event_hint, s.name AS site_name
+                  cs.eu_gen_id, cs.event_hint, cs.site_id, s.name AS site_name
            FROM chat_sessions cs
            LEFT JOIN sites s ON s.id = cs.site_id
            WHERE cs.user_id = $1 AND cs.state != 'idle'
@@ -1673,6 +1675,7 @@ async function loadOrCreateChatSession(session, specificId = null) {
       session.euGenId = existing.eu_gen_id ?? 0;
       session.euEventHint = existing.event_hint ?? null;
       if (existing.site_name) session.euSiteName = existing.site_name;
+      if (existing.site_id) session.euSiteId = existing.site_id;
 
       // Rebuild euHistory from saved messages
       const messages = await query(
@@ -1761,6 +1764,10 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
     session.euImageAnalyses = [];
     session.euContext = null;
     session.euHistorySnapshots = [];
+    session.euRawHtml = null;
+    session.euBrandBrief = null;
+    session.euSiteName = null;
+    session.euSiteId = null;
 
     // Reset DB state for a fresh conversation
     if (session.chatSessionId) {
@@ -1992,6 +1999,7 @@ Alt text on every <img>.${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}
   if (session.chatSessionId) {
     const siteRow = await queryOne(`SELECT id FROM sites WHERE name = $1`, [siteName]);
     if (siteRow) {
+      session.euSiteId = siteRow.id;
       await query(
         `UPDATE chat_sessions SET site_id = $1, state = 'revision', eu_raw_html = $2, eu_brand_brief = $3, updated_at = now() WHERE id = $4`,
         [siteRow.id, html, session.euBrandBrief ? JSON.stringify(session.euBrandBrief) : null, session.chatSessionId]

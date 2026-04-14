@@ -503,6 +503,10 @@ function handleResume(msg) {
     showPreview(msg.sitePreviewUrl);
     addMsg('ai', 'Welcome back! Your site is right where you left it. What would you like to change?');
     document.getElementById('publish-btn').disabled = false;
+  } else if (msg.state === 'revision') {
+    // Site was mid-generation when the page was closed — it didn't finish saving.
+    setPhase('planning');
+    addMsg('ai', "Welcome back! It looks like your site didn't finish generating last time. Let's start fresh — what event are you creating?");
   } else if (msg.state === 'planning' || msg.state === 'building') {
     setPhase('planning');
     addMsg('ai', "Welcome back! Let's continue where we left off.");
@@ -563,7 +567,7 @@ function renderMySites(data) {
     list.appendChild(card);
   }
 
-  section.style.display = '';
+  section.style.display = 'block';
 }
 
 function escHtml(str) {
@@ -604,7 +608,13 @@ function showMySitesFromHeader() {
   const landing = document.getElementById('landing');
   if (landing) {
     landing.style.display = ''; // undo the display:none applied by hideLanding
-    requestAnimationFrame(() => landing.classList.remove('hidden'));
+    requestAnimationFrame(() => {
+      landing.classList.remove('hidden');
+      const section = document.getElementById('my-sites-section');
+      if (section && section.style.display !== 'none') {
+        section.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    });
   }
 }
 
