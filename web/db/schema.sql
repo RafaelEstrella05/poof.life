@@ -48,9 +48,14 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
   eu_raw_html    TEXT,
   eu_brand_brief JSONB,
   eu_gen_id      INTEGER     NOT NULL DEFAULT 0,
+  eu_build_step  TEXT        CHECK (eu_build_step IN ('brand_brief', 'copywriting', 'html')),
+  eu_copy_doc    JSONB,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Upgrade: add build step tracking to existing databases
+ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS eu_build_step TEXT CHECK (eu_build_step IN ('brand_brief', 'copywriting', 'html'));
+ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS eu_copy_doc JSONB;
 CREATE INDEX IF NOT EXISTS chat_sessions_user_id_idx ON chat_sessions (user_id);
 CREATE INDEX IF NOT EXISTS chat_sessions_updated_at_idx ON chat_sessions (updated_at DESC);
 

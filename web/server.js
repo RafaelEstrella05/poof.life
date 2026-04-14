@@ -650,6 +650,8 @@ class Session {
     this.euBrandBrief = null;
     this.euGenId = 0;
     this.euEventHint = null;
+    this.euBuildStep = null;  // 'brand_brief' | 'copywriting' | 'html' | null
+    this.euCopyDoc   = null;  // persisted copywriting JSON
     ws.on("close", () => {
       this.aborted = true;
       if (this.chatSessionId) this._persistState().catch(() => {});
@@ -660,6 +662,7 @@ class Session {
 
   _deriveState() {
     if (this.euRawHtml) return "revision";
+    if (this.euBuildStep) return "building";
     if (this.euContext) return "planning";
     if (this.euHistory.length > 0) return "planning";
     return "idle";
@@ -671,8 +674,9 @@ class Session {
       await query(
         `UPDATE chat_sessions
          SET state = $1, eu_context = $2, eu_raw_html = $3,
-             eu_brand_brief = $4, eu_gen_id = $5, site_id = $6, updated_at = now()
-         WHERE id = $7`,
+             eu_brand_brief = $4, eu_gen_id = $5, site_id = $6,
+             eu_build_step = $7, eu_copy_doc = $8, updated_at = now()
+         WHERE id = $9`,
         [
           this._deriveState(),
           this.euContext ?? null,
@@ -680,6 +684,8 @@ class Session {
           this.euBrandBrief ? JSON.stringify(this.euBrandBrief) : null,
           this.euGenId,
           this.euSiteId ?? null,
+          this.euBuildStep ?? null,
+          this.euCopyDoc ? JSON.stringify(this.euCopyDoc) : null,
           this.chatSessionId,
         ]
       );
@@ -1715,8 +1721,8 @@ async function loadOrCreateChatSession(session, specificId = null) {
     const existing = specificId
       ? await queryOne(
           `SELECT cs.id, cs.state, cs.eu_context, cs.eu_raw_html, cs.eu_brand_brief,
-                  cs.eu_gen_id, cs.event_hint, cs.site_id, s.name AS site_name,
-                  s.vercel_url AS site_vercel_url, s.published_at AS site_published_at
+                  cs.eu_gen_id, cs.event_hint, cs.site_id, cs.eu_build_step, cs.eu_copy_doc,
+                  s.name AS site_name, s.vercel_url AS site_vercel_url, s.published_at AS site_published_at
            FROM chat_sessions cs
            LEFT JOIN sites s ON s.id = cs.site_id
            WHERE cs.id = $1 AND cs.user_id = $2`,
@@ -1724,8 +1730,8 @@ async function loadOrCreateChatSession(session, specificId = null) {
         )
       : await queryOne(
           `SELECT cs.id, cs.state, cs.eu_context, cs.eu_raw_html, cs.eu_brand_brief,
-                  cs.eu_gen_id, cs.event_hint, cs.site_id, s.name AS site_name,
-                  s.vercel_url AS site_vercel_url, s.published_at AS site_published_at
+                  cs.eu_gen_id, cs.event_hint, cs.site_id, cs.eu_build_step, cs.eu_copy_doc,
+                  s.name AS site_name, s.vercel_url AS site_vercel_url, s.published_at AS site_published_at
            FROM chat_sessions cs
            LEFT JOIN sites s ON s.id = cs.site_id
            WHERE cs.user_id = $1 AND cs.state != 'idle'
@@ -1740,6 +1746,8 @@ async function loadOrCreateChatSession(session, specificId = null) {
       session.euBrandBrief = existing.eu_brand_brief ?? null;
       session.euGenId = existing.eu_gen_id ?? 0;
       session.euEventHint = existing.event_hint ?? null;
+      session.euBuildStep = existing.eu_build_step ?? null;
+      session.euCopyDoc   = existing.eu_copy_doc ?? null;
       if (existing.site_name) session.euSiteName = existing.site_name;
       if (existing.site_id) session.euSiteId = existing.site_id;
 
@@ -1811,27 +1819,36 @@ async function loadOrCreateChatSession(session, specificId = null) {
       });
       console.log(`[WS] Resumed chat session ${existing.id} (state: ${existing.state}) for user ${session.userId}`);
 
-      // For planning/building state, re-run the conversation from the pending question
+      // For planning/building state, re-run the conversation or resume the build
       if (!inRevision) {
-        const lastMsg = session.euHistory[session.euHistory.length - 1];
-        if (lastMsg?.role === "assistant") {
-          let pendingParsed = null;
-          try {
-            const raw = typeof lastMsg.content === "string" ? lastMsg.content : JSON.stringify(lastMsg.content);
-            pendingParsed = safeParseJSON(raw);
-          } catch {}
-          if (pendingParsed?.question && !pendingParsed.done) {
-            // Count answered questions to find the right loop index
-            const answeredCount = session.euHistory.filter(
-              (m) => m.role === "user" && typeof m.content === "string" && m.content.startsWith("Answer to")
-            ).length;
-            // Pop the unanswered assistant message — runEuConversation will re-add it via resumedQuestion
-            session.euHistory.pop();
-            const genId = ++session.euGenId;
-            session.busy = true;
-            runEuConversation(session, existing.event_hint ?? "", genId, answeredCount, pendingParsed)
-              .then(() => { if (!session.aborted && session.euGenId === genId) return runEuBuild(session); })
-              .catch((e) => { console.error("[WS] Resume conversation error:", e); session.euError(e.message); });
+        if (existing.state === "building" && session.euBuildStep) {
+          // Resume the build pipeline from the last completed step
+          const genId = ++session.euGenId;
+          session.busy = true;
+          console.log(`[WS] Resuming build from step '${session.euBuildStep}' for session ${existing.id}`);
+          runEuBuild(session, genId, session.euBuildStep)
+            .catch((e) => { console.error("[WS] Resume build error:", e); session.euError(e.message); });
+        } else {
+          const lastMsg = session.euHistory[session.euHistory.length - 1];
+          if (lastMsg?.role === "assistant") {
+            let pendingParsed = null;
+            try {
+              const raw = typeof lastMsg.content === "string" ? lastMsg.content : JSON.stringify(lastMsg.content);
+              pendingParsed = safeParseJSON(raw);
+            } catch {}
+            if (pendingParsed?.question && !pendingParsed.done) {
+              // Count answered questions to find the right loop index
+              const answeredCount = session.euHistory.filter(
+                (m) => m.role === "user" && typeof m.content === "string" && m.content.startsWith("Answer to")
+              ).length;
+              // Pop the unanswered assistant message — runEuConversation will re-add it via resumedQuestion
+              session.euHistory.pop();
+              const genId = ++session.euGenId;
+              session.busy = true;
+              runEuConversation(session, existing.event_hint ?? "", genId, answeredCount, pendingParsed)
+                .then(() => { if (!session.aborted && session.euGenId === genId) return runEuBuild(session, genId); })
+                .catch((e) => { console.error("[WS] Resume conversation error:", e); session.euError(e.message); });
+            }
           }
         }
       }
@@ -1944,9 +1961,10 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
   await session._persistState();
 }
 
-async function runEuBuild(session) {
+async function runEuBuild(session, genId, resumeFromStep = null) {
   if (!anthropic) { session.euError("Claude API not available."); return; }
   if (session.aborted || !session.euContext) { session.euError("No event context collected."); return; }
+  if (genId !== undefined && session.euGenId !== genId) return; // stale build
 
   const imageAnalyses = session.euImageAnalyses;
   const imageContextBlock = imageAnalyses.length > 0
@@ -1970,7 +1988,13 @@ async function runEuBuild(session) {
 
   // Pass 3 — Brand identity brief
   session.euBuilding("Designing your visual identity...");
-  const brandSystem = `You are a senior creative director at a premium design agency. Output ONLY valid JSON — no markdown, no explanation.
+  let eventBrief;
+  const skipBrandBrief = ['brand_brief', 'copywriting', 'html'].includes(resumeFromStep);
+  if (skipBrandBrief && session.euBrandBrief) {
+    eventBrief = session.euBrandBrief;
+    console.log(`[build] Skipping brand brief (already completed)`);
+  } else {
+    const brandSystem = `You are a senior creative director at a premium design agency. Output ONLY valid JSON — no markdown, no explanation.
 {
   "event_type": "", "tone": "", "cultural_context": "", "key_people": [], "traditions": [],
   "palette": ["#hex1","#hex2","#hex3","#hex4"],
@@ -1983,21 +2007,30 @@ async function runEuBuild(session) {
 }
 Rules: date_display must be a real string — use "Date TBA" if unknown, NEVER leave blank or use "[Insert Date]".${imageAnalyses.length > 0 ? " Derive palette from uploaded photo colors." : ""}`;
 
-  let eventBrief;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const { text: brandRaw, usage: brandUsage } = await callClaude(CLAUDE_MODEL, brandSystem, fullContext, null);
-      trackUsage(session.chatSessionId, session.userId, 'build_brand_brief', brandUsage, CLAUDE_MODEL).catch(() => {});
-      eventBrief = safeParseJSON(brandRaw);
-      if (eventBrief) break;
-    } catch { if (attempt === 2) throw new Error("Failed to create brand brief"); }
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const { text: brandRaw, usage: brandUsage } = await callClaude(CLAUDE_MODEL, brandSystem, fullContext, null);
+        trackUsage(session.chatSessionId, session.userId, 'build_brand_brief', brandUsage, CLAUDE_MODEL).catch(() => {});
+        eventBrief = safeParseJSON(brandRaw);
+        if (eventBrief) break;
+      } catch { if (attempt === 2) throw new Error("Failed to create brand brief"); }
+    }
+    if (session.aborted) return;
+    if (genId !== undefined && session.euGenId !== genId) return;
+    session.euBrandBrief = eventBrief;
+    session.euBuildStep = 'brand_brief';
+    await session._persistState();
   }
-  if (session.aborted) return;
-  session.euBrandBrief = eventBrief;
 
   // Pass 4 — Copywriting
   session.euBuilding("Writing your content...");
-  const copySystem = `You are an award-winning event copywriter. Output ONLY valid JSON — no markdown, no explanation.
+  let contentDoc;
+  const skipCopywriting = ['copywriting', 'html'].includes(resumeFromStep);
+  if (skipCopywriting && session.euCopyDoc) {
+    contentDoc = session.euCopyDoc;
+    console.log(`[build] Skipping copywriting (already completed)`);
+  } else {
+    const copySystem = `You are an award-winning event copywriter. Output ONLY valid JSON — no markdown, no explanation.
 {
   "page_title": "", "meta_description": "", "og_title": "", "og_description": "",
   "hero_headline": "", "hero_subheading": "",
@@ -2008,32 +2041,42 @@ Rules: date_display must be a real string — use "Date TBA" if unknown, NEVER l
 }
 Rules: story_paragraphs = exactly 3 paragraphs of 4–6 sentences each. pull_quotes = 3 short memorable statements. sections = 6–8, each body 4–6 sentences. footer_note = single warm closing line.`;
 
-  let contentDoc;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const { text: copyRaw, usage: copyUsage } = await callClaude(
-        CLAUDE_MODEL, copySystem,
-        `Brand brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContext:\n${fullContext}`,
-        null
-      );
-      trackUsage(session.chatSessionId, session.userId, 'build_copywriting', copyUsage, CLAUDE_MODEL).catch(() => {});
-      contentDoc = safeParseJSON(copyRaw);
-      if (contentDoc) break;
-    } catch { if (attempt === 2) throw new Error("Failed to write copy"); }
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const { text: copyRaw, usage: copyUsage } = await callClaude(
+          CLAUDE_MODEL, copySystem,
+          `Brand brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContext:\n${fullContext}`,
+          null
+        );
+        trackUsage(session.chatSessionId, session.userId, 'build_copywriting', copyUsage, CLAUDE_MODEL).catch(() => {});
+        contentDoc = safeParseJSON(copyRaw);
+        if (contentDoc) break;
+      } catch { if (attempt === 2) throw new Error("Failed to write copy"); }
+    }
+    if (session.aborted) return;
+    if (genId !== undefined && session.euGenId !== genId) return;
+    session.euCopyDoc   = contentDoc;
+    session.euBuildStep = 'copywriting';
+    await session._persistState();
   }
-  if (session.aborted) return;
 
   // Pass 5 — Build HTML
   session.euBuilding("Building your page...");
-  const hasImages = imageAnalyses.length > 0;
-  const heroImage = imageAnalyses.find((img) => img.analysis.recommended_placement === "hero")
-    ?? imageAnalyses.find((img) => img.analysis.recommended_placement === "background")
-    ?? (hasImages ? imageAnalyses[0] : null);
-  const galleryImages = imageAnalyses.filter((img) =>
-    ["gallery", "detail", "sidebar"].includes(img.analysis.recommended_placement)
-  );
+  const skipHtml = resumeFromStep === 'html';
+  let html;
+  if (skipHtml && session.euRawHtml) {
+    html = session.euRawHtml;
+    console.log(`[build] Skipping HTML generation (already completed)`);
+  } else {
+    const hasImages = imageAnalyses.length > 0;
+    const heroImage = imageAnalyses.find((img) => img.analysis.recommended_placement === "hero")
+      ?? imageAnalyses.find((img) => img.analysis.recommended_placement === "background")
+      ?? (hasImages ? imageAnalyses[0] : null);
+    const galleryImages = imageAnalyses.filter((img) =>
+      ["gallery", "detail", "sidebar"].includes(img.analysis.recommended_placement)
+    );
 
-  const htmlSystem = `You are a world-class frontend developer and visual designer. Create a breathtaking event page that feels like it was made by a premium design studio. Output ONLY a single complete index.html — no markdown fences, nothing before <!DOCTYPE or after </html>.
+    const htmlSystem = `You are a world-class frontend developer and visual designer. Create a breathtaking event page that feels like it was made by a premium design studio. Output ONLY a single complete index.html — no markdown fences, nothing before <!DOCTYPE or after </html>.
 
 ═══ CREATIVE BRIEF ═══
 Visual theme: ${eventBrief.visual_theme_name ?? ""} — ${eventBrief.visual_theme_description ?? ""}
@@ -2087,17 +2130,21 @@ overflow-x: hidden on html and body. All images: width:100%; object-fit:cover.
 ZERO placeholder text — use "Date TBA" if date unknown, never "[Insert Date]".
 Alt text on every <img>.${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}`;
 
-  const { text: rawHtml, usage: htmlUsage } = await callClaude(
-    CLAUDE_MODEL, htmlSystem,
-    `Brand brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContent:\n${JSON.stringify(contentDoc, null, 2)}`,
-    null, 48000, true
-  );
-  trackUsage(session.chatSessionId, session.userId, 'build_html_generation', htmlUsage, CLAUDE_MODEL).catch(() => {});
-  if (session.aborted) return;
+    const { text: rawHtml, usage: htmlUsage } = await callClaude(
+      CLAUDE_MODEL, htmlSystem,
+      `Brand brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContent:\n${JSON.stringify(contentDoc, null, 2)}`,
+      null, 48000, true
+    );
+    trackUsage(session.chatSessionId, session.userId, 'build_html_generation', htmlUsage, CLAUDE_MODEL).catch(() => {});
+    if (session.aborted) return;
+    if (genId !== undefined && session.euGenId !== genId) return;
 
-  let html = rawHtml.trim();
-  if (html.startsWith("```")) html = html.replace(/^```[^\n]*\n/, "").replace(/```\s*$/, "").trim();
-  session.euRawHtml = html;
+    html = rawHtml.trim();
+    if (html.startsWith("```")) html = html.replace(/^```[^\n]*\n/, "").replace(/```\s*$/, "").trim();
+    session.euRawHtml = html;
+    session.euBuildStep = 'html';
+    await session._persistState();
+  }
 
   // Save test site
   const nameSeed = (eventBrief.event_type ?? "event") + "-" + Date.now().toString(36).slice(-5);
@@ -2111,13 +2158,18 @@ Alt text on every <img>.${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}
   const pid = startTestServer(sitePath, port);
   await saveRegistryEntry(session.userId, siteName, port, pid);
 
-  // Link site to the chat session
+  // Link site to the chat session and clear build-step tracking
   if (session.chatSessionId) {
     const siteRow = await queryOne(`SELECT id FROM sites WHERE name = $1`, [siteName]);
     if (siteRow) {
       session.euSiteId = siteRow.id;
+      session.euBuildStep = null;
+      session.euCopyDoc   = null;
       await query(
-        `UPDATE chat_sessions SET site_id = $1, state = 'revision', eu_raw_html = $2, eu_brand_brief = $3, updated_at = now() WHERE id = $4`,
+        `UPDATE chat_sessions
+         SET site_id = $1, state = 'revision', eu_raw_html = $2, eu_brand_brief = $3,
+             eu_build_step = NULL, eu_copy_doc = NULL, updated_at = now()
+         WHERE id = $4`,
         [siteRow.id, html, session.euBrandBrief ? JSON.stringify(session.euBrandBrief) : null, session.chatSessionId]
       );
     }
@@ -2397,16 +2449,35 @@ app.get("/api/capabilities", requireAuth, (req, res) => {
 app.get("/api/my-sites", requireAuth, async (req, res) => {
   try {
     const rows = await query(
-      `SELECT * FROM (
+      `WITH completed AS (
          SELECT DISTINCT ON (s.id)
                 s.id, s.name, s.status, s.vercel_url, s.created_at,
-                cs.id AS chat_session_id, cs.event_hint, cs.state AS chat_state
+                cs.id        AS chat_session_id,
+                cs.event_hint,
+                cs.state     AS chat_state
          FROM sites s
          LEFT JOIN chat_sessions cs ON cs.site_id = s.id
          WHERE s.user_id = $1 AND s.status != 'deleted'
          ORDER BY s.id, cs.updated_at DESC NULLS LAST
-       ) t
-       ORDER BY t.created_at DESC`,
+       ),
+       in_progress AS (
+         SELECT NULL::uuid AS id,
+                NULL::text AS name,
+                'building'::text AS status,
+                NULL::text AS vercel_url,
+                cs.created_at,
+                cs.id        AS chat_session_id,
+                cs.event_hint,
+                cs.state     AS chat_state
+         FROM chat_sessions cs
+         WHERE cs.user_id = $1
+           AND cs.site_id IS NULL
+           AND cs.state IN ('planning', 'building')
+       )
+       SELECT * FROM completed
+       UNION ALL
+       SELECT * FROM in_progress
+       ORDER BY created_at DESC`,
       [req.session.userId]
     );
     const sites = rows.map((r) => ({
@@ -2715,7 +2786,7 @@ wss.on("connection", (ws, req) => {
       const newGenId = ++session.euGenId;
       session.busy = true;
       runEuConversation(session, msg.eventHint.trim(), newGenId)
-        .then(() => { if (!session.aborted && session.euGenId === newGenId) return runEuBuild(session); })
+        .then(() => { if (!session.aborted && session.euGenId === newGenId) return runEuBuild(session, newGenId); })
         .catch((e) => { console.error("[WS] eu-start error:", e); session.euError(e.message); });
     }
 

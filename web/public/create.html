@@ -233,6 +233,8 @@
     #landing-back-btn { display: none; position: absolute; top: 1rem; left: 1rem; font-size: 0.8rem; color: var(--text-muted); background: none; border: 1.5px solid var(--border); border-radius: 8px; padding: 0.35rem 0.75rem; cursor: pointer; font-family: inherit; transition: all 0.15s; }
     #landing-back-btn:hover { border-color: var(--brand); color: var(--brand); }
     #my-sites-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; }
+    #reconnect-banner { display: none; position: fixed; bottom: 1rem; left: 50%; transform: translateX(-50%); background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; border-radius: 10px; padding: 0.5rem 1.25rem; font-size: 0.82rem; font-weight: 500; z-index: 9999; box-shadow: 0 2px 8px rgba(0,0,0,0.12); white-space: nowrap; }
+    #reconnect-banner.visible { display: block; }
 
     /* Mobile */
     @media (max-width: 767px) {
@@ -418,16 +420,39 @@ let preEditPhase = 'idle';       // phase to restore to if no pending question
 let preAnalyzingPhase = 'idle';  // phase to restore after photo analysis finishes
 
 // ── WebSocket ───────────────────────────────────────────────────────────────────
+let reconnectAttempts = 0;
+const MAX_RECONNECT = 5;
+const reconnectDelay = n => Math.min(1000 * Math.pow(2, n), 30000);
+
+function showReconnectBanner(text) {
+  const el = document.getElementById('reconnect-banner');
+  if (el) { el.textContent = text; el.classList.add('visible'); }
+}
+function hideReconnectBanner() {
+  const el = document.getElementById('reconnect-banner');
+  if (el) el.classList.remove('visible');
+}
+
 function connect() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(`${proto}//${location.host}`);
   ws.addEventListener('message', (e) => handleMessage(JSON.parse(e.data)));
+  ws.addEventListener('open', () => {
+    reconnectAttempts = 0;
+    hideReconnectBanner();
+    // The server auto-calls loadOrCreateChatSession on every new WS connection,
+    // so no explicit eu-load-session is needed here.
+  });
   ws.addEventListener('close', (e) => {
-    if (phase !== 'idle') {
-      addMsg('system', 'Connection lost. Please refresh the page.');
-    } else if (e.code === 1006 || e.code === 4001) {
-      // 1006 = abnormal close (server rejected), 4001 = auth failure
+    const authFailure = e.code === 1006 || e.code === 4001;
+    if (!authFailure && phase !== 'idle' && reconnectAttempts < MAX_RECONNECT) {
+      reconnectAttempts++;
+      showReconnectBanner(`Connection lost — reconnecting… (${reconnectAttempts}/${MAX_RECONNECT})`);
+      setTimeout(connect, reconnectDelay(reconnectAttempts));
+    } else if (authFailure) {
       addMsg('system', 'Could not connect to server. Please refresh the page or log in again.');
+    } else if (phase !== 'idle') {
+      addMsg('system', 'Connection lost. Please refresh the page.');
     }
   });
   ws.addEventListener('error', () => {
@@ -573,7 +598,7 @@ function renderMySites(data) {
 
   // Stats badge
   const { total, published } = data.stats;
-  const inProgress = data.sites.filter(s => s.chat_session && s.chat_session.state !== 'idle' && s.status !== 'published').length;
+  const inProgress = data.sites.filter(s => s.id === null || (s.chat_session && s.chat_session.state !== 'idle' && s.status !== 'published')).length;
   let statsStr = `${total} site${total !== 1 ? 's' : ''}`;
   if (published) statsStr += ` · ${published} published`;
   if (inProgress) statsStr += ` · ${inProgress} in progress`;
@@ -589,23 +614,24 @@ function renderMySites(data) {
   list.innerHTML = '';
   for (const site of data.sites) {
     const cs = site.chat_session;
-    const title = (cs?.event_hint || site.name).replace(/\b\w/g, c => c.toUpperCase());
+    const isOrphan = site.id === null; // in-progress chat with no site record yet
+    const title = (cs?.event_hint || site.name || 'Untitled site').replace(/\b\w/g, c => c.toUpperCase());
     const date = new Date(site.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-    const stateLabel = site.status === 'published' ? 'published' : (cs?.state ?? 'local');
-    const canContinue = cs && cs.state !== 'idle';
+    const stateLabel = isOrphan ? (cs?.state ?? 'building') : (site.status === 'published' ? 'published' : (cs?.state ?? 'local'));
+    const canContinue = isOrphan || (cs && cs.state !== 'idle');
 
     const card = document.createElement('div');
     card.className = 'site-card';
     card.innerHTML = `
       <div class="site-card-info">
-        <div class="site-card-title" title="${escHtml(cs?.event_hint || site.name)}">${escHtml(title)}</div>
+        <div class="site-card-title" title="${escHtml(cs?.event_hint || site.name || 'Untitled site')}">${escHtml(title)}</div>
         <div class="site-card-meta">
           <span class="site-status-badge ${escHtml(stateLabel)}">${escHtml(stateLabel)}</span>
           <span>${escHtml(date)}</span>
         </div>
       </div>
       <div class="site-card-actions">
-        ${site.vercel_url ? `<a class="site-view-link" href="${escHtml(site.vercel_url)}" target="_blank" rel="noopener">View live ↗</a>` : ''}
+        ${!isOrphan && site.vercel_url ? `<a class="site-view-link" href="${escHtml(site.vercel_url)}" target="_blank" rel="noopener">View live ↗</a>` : ''}
         ${canContinue
           ? `<button class="site-continue-btn" data-action="continue">Continue →</button>`
           : `<button class="site-continue-btn" data-action="edit">Edit →</button>`}
@@ -1636,5 +1662,6 @@ document.getElementById('chat-input').addEventListener('input', function() {
   this.style.height = Math.min(this.scrollHeight, 120) + 'px';
 });
 </script>
+<div id="reconnect-banner"></div>
 </body>
 </html>
