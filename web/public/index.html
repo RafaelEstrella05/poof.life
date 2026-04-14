@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>poof.life</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -750,6 +751,7 @@ textarea.form-control:focus, input.form-control:focus {
     <button id="nav-production" onclick="showView('production')">Production</button>
     <button id="nav-test" onclick="showView('test')">Test Sites</button>
     <button id="nav-generate" onclick="showView('generate')" class="active" style="color:#a78bfa">+ Generate</button>
+    <button id="nav-analytics" onclick="showView('analytics')">Analytics</button>
   </nav>
   <div style="display:flex;align-items:center;gap:0.75rem;margin-left:auto;padding-left:1rem;">
     <span id="admin-user-display" style="font-size:0.8rem;color:#a1a1aa;"></span>
@@ -935,6 +937,78 @@ textarea.form-control:focus, input.form-control:focus {
     </div>
 
   </div>
+
+  <!-- ── Analytics view ── -->
+  <div id="view-analytics" class="view">
+    <div class="section-header">
+      <div class="section-title">Analytics</div>
+      <button class="btn btn-ghost" onclick="refreshAnalytics()">↻ Refresh</button>
+    </div>
+
+    <!-- Stat cards -->
+    <div id="analytics-stat-cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:1rem;margin-bottom:1.5rem;"></div>
+
+    <!-- Row 1: cost doughnut + daily line -->
+    <div style="display:grid;grid-template-columns:1fr 2fr;gap:1rem;margin-bottom:1.5rem;">
+      <div class="card">
+        <div class="card-header"><div class="card-title">Cost by Stage</div></div>
+        <div class="card-body" style="position:relative;height:260px;"><canvas id="chart-cost-by-type"></canvas></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><div class="card-title">Daily Cost — last 30 days</div></div>
+        <div class="card-body" style="position:relative;height:260px;"><canvas id="chart-daily-cost"></canvas></div>
+      </div>
+    </div>
+
+    <!-- Row 2: tokens bar + feedback bar -->
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin-bottom:1.5rem;">
+      <div class="card">
+        <div class="card-header"><div class="card-title">Tokens by Stage</div></div>
+        <div class="card-body" style="position:relative;height:260px;"><canvas id="chart-tokens-by-type"></canvas></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><div class="card-title">Revision Feedback</div></div>
+        <div class="card-body" style="position:relative;height:260px;"><canvas id="chart-feedback"></canvas></div>
+      </div>
+    </div>
+
+    <!-- Per-user cost table -->
+    <div class="card" style="margin-bottom:1.5rem;">
+      <div class="card-header"><div class="card-title">Cost per User</div></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>User</th><th>Events</th><th>Input Tokens</th><th>Output Tokens</th><th>Total Cost</th><th>Last Active</th></tr></thead>
+          <tbody id="analytics-users-tbody"><tr><td colspan="6" class="empty">Loading...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- DB storage -->
+    <div class="card" style="margin-bottom:1.5rem;">
+      <div class="card-header"><div class="card-title">Database Storage</div></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Table</th><th>Size</th><th>Est. Rows</th></tr></thead>
+          <tbody id="analytics-db-tbody"><tr><td colspan="3" class="empty">Loading...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Disk storage -->
+    <div class="card">
+      <div class="card-header"><div class="card-title">Disk Storage — Test Sites</div></div>
+      <div class="card-body">
+        <div id="analytics-storage-summary" style="margin-bottom:0.75rem;color:var(--muted);font-size:0.875rem;"></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Site</th><th>Size</th></tr></thead>
+            <tbody id="analytics-storage-tbody"><tr><td colspan="2" class="empty">Loading...</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
 </main>
 
 <!-- Preview overlay -->
@@ -1019,6 +1093,7 @@ function showView(name) {
   currentView = name;
   if (name === 'production') refreshProduction();
   if (name === 'test') refreshTestSites();
+  if (name === 'analytics') refreshAnalytics();
 }
 
 // Auto-activate correct nav on load
@@ -1726,6 +1801,194 @@ function onImageAnalysisDone(count, skipped) {
 // ── Init ───────────────────────────────────────────────────────────────────────
 refreshProduction();
 refreshTestSites();
+
+// ── Analytics ──────────────────────────────────────────────────────────────────
+
+let chartCostByType = null;
+let chartDailyCost  = null;
+let chartTokens     = null;
+let chartFeedback   = null;
+
+const EVENT_TYPE_LABELS = {
+  conversation_turn:     'Conversation Q&A',
+  image_analysis:        'Image Analysis',
+  build_brand_brief:     'Brand Brief',
+  build_copywriting:     'Copywriting',
+  build_html_generation: 'HTML Generation',
+  revision:              'Revision',
+  suggest_more_options:  'More Options',
+};
+
+const EVENT_TYPE_COLORS = ['#7c3aed','#a78bfa','#34d399','#fbbf24','#f87171','#60a5fa','#f472b6'];
+
+function fmtBytes(b) {
+  if (b < 1024) return b + ' B';
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+  if (b < 1024 ** 3) return (b / (1024 * 1024)).toFixed(1) + ' MB';
+  return (b / (1024 ** 3)).toFixed(2) + ' GB';
+}
+
+async function refreshAnalytics() {
+  try {
+    const [summary, storage, users] = await Promise.all([
+      fetch('/api/analytics/summary').then(r => r.json()),
+      fetch('/api/analytics/storage').then(r => r.json()),
+      fetch('/api/analytics/users').then(r => r.json()),
+    ]);
+    renderAnalyticsSummary(summary);
+    renderAnalyticsStorage(storage);
+    renderAnalyticsUsers(users);
+  } catch (e) {
+    toast('Analytics error: ' + e.message, 'error');
+  }
+}
+
+function renderAnalyticsSummary(data) {
+  const { totals, byType, daily, feedback, storageStats } = data;
+
+  // Stat cards
+  const cards = document.getElementById('analytics-stat-cards');
+  const fmtCost = v => '$' + Number(v ?? 0).toFixed(4);
+  const fmtNum  = v => Number(v ?? 0).toLocaleString();
+  const upCount = Number(feedback?.thumbs_up ?? 0);
+  const downCount = Number(feedback?.thumbs_down ?? 0);
+  const total = upCount + downCount;
+  const satisfactionPct = total > 0 ? Math.round((upCount / total) * 100) + '%' : '—';
+  cards.innerHTML = [
+    ['Total Spend',       fmtCost(totals?.total_cost_usd)],
+    ['API Calls',         fmtNum(totals?.total_events)],
+    ['Input Tokens',      fmtNum(totals?.total_input_tokens)],
+    ['Output Tokens',     fmtNum(totals?.total_output_tokens)],
+    ['👍 Thumbs Up',      fmtNum(upCount)],
+    ['👎 Thumbs Down',    fmtNum(downCount)],
+    ['Satisfaction',      satisfactionPct],
+  ].map(([label, value]) =>
+    `<div class="card"><div class="card-body" style="text-align:center;padding:1rem;">
+       <div style="font-size:1.5rem;font-weight:700;color:var(--accent);">${esc(String(value))}</div>
+       <div style="font-size:0.78rem;color:var(--muted);margin-top:0.3rem;">${esc(label)}</div>
+     </div></div>`
+  ).join('');
+
+  // Chart 1: Cost by stage — Doughnut
+  const typeLabels = (byType ?? []).map(r => EVENT_TYPE_LABELS[r.event_type] ?? r.event_type);
+  const typeCosts  = (byType ?? []).map(r => Number(r.cost_usd));
+  if (chartCostByType) { chartCostByType.destroy(); chartCostByType = null; }
+  chartCostByType = new Chart(document.getElementById('chart-cost-by-type'), {
+    type: 'doughnut',
+    data: { labels: typeLabels, datasets: [{ data: typeCosts, backgroundColor: EVENT_TYPE_COLORS }] },
+    options: {
+      plugins: { legend: { position: 'bottom', labels: { font: { size: 11 }, boxWidth: 12 } } },
+      cutout: '55%',
+    },
+  });
+
+  // Chart 2: Daily cost trend — Line
+  const days  = (daily ?? []).map(r => String(r.day).slice(0, 10));
+  const costs = (daily ?? []).map(r => Number(r.cost_usd));
+  if (chartDailyCost) { chartDailyCost.destroy(); chartDailyCost = null; }
+  chartDailyCost = new Chart(document.getElementById('chart-daily-cost'), {
+    type: 'line',
+    data: {
+      labels: days,
+      datasets: [{
+        label: 'Cost (USD)',
+        data: costs,
+        borderColor: '#7c3aed',
+        backgroundColor: 'rgba(124,58,237,0.08)',
+        fill: true,
+        tension: 0.3,
+        pointRadius: 3,
+      }],
+    },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { font: { size: 10 }, maxTicksLimit: 10 } },
+        y: { ticks: { font: { size: 10 }, callback: v => '$' + Number(v).toFixed(4) } },
+      },
+    },
+  });
+
+  // Chart 3: Tokens by stage — Horizontal grouped bar
+  if (chartTokens) { chartTokens.destroy(); chartTokens = null; }
+  chartTokens = new Chart(document.getElementById('chart-tokens-by-type'), {
+    type: 'bar',
+    data: {
+      labels: typeLabels,
+      datasets: [
+        { label: 'Input',  data: (byType ?? []).map(r => r.input_tokens),  backgroundColor: '#a78bfa' },
+        { label: 'Output', data: (byType ?? []).map(r => r.output_tokens), backgroundColor: '#34d399' },
+      ],
+    },
+    options: {
+      indexAxis: 'y',
+      plugins: { legend: { position: 'bottom', labels: { font: { size: 11 }, boxWidth: 12 } } },
+      scales: {
+        x: { ticks: { font: { size: 10 } } },
+        y: { ticks: { font: { size: 10 } } },
+      },
+    },
+  });
+
+  // Chart 4: Revision feedback — horizontal bar
+  if (chartFeedback) { chartFeedback.destroy(); chartFeedback = null; }
+  chartFeedback = new Chart(document.getElementById('chart-feedback'), {
+    type: 'bar',
+    data: {
+      labels: ['👍 Thumbs Up', '👎 Thumbs Down'],
+      datasets: [{ data: [upCount, downCount], backgroundColor: ['#34d399', '#f87171'] }],
+    },
+    options: {
+      indexAxis: 'y',
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { precision: 0, font: { size: 10 } } },
+        y: { ticks: { font: { size: 12 } } },
+      },
+    },
+  });
+
+  // DB storage table
+  const dbTbody = document.getElementById('analytics-db-tbody');
+  if (dbTbody) {
+    const rows = storageStats ?? [];
+    dbTbody.innerHTML = rows.length
+      ? rows.map(r => `<tr><td>${esc(r.table_name)}</td><td>${esc(r.size_pretty)}</td><td>${Number(r.estimated_rows).toLocaleString()}</td></tr>`).join('')
+      : `<tr><td colspan="3" class="empty">No data</td></tr>`;
+  }
+}
+
+function renderAnalyticsStorage(data) {
+  const summary = document.getElementById('analytics-storage-summary');
+  const tbody   = document.getElementById('analytics-storage-tbody');
+  if (summary) summary.textContent = `${data.siteCount ?? 0} sites · ${fmtBytes(data.totalBytes ?? 0)} total on disk`;
+  if (tbody) {
+    const perSite = data.perSite ?? [];
+    tbody.innerHTML = perSite.length
+      ? perSite.map(s => `<tr><td>${esc(s.name)}</td><td>${fmtBytes(s.size_bytes)}</td></tr>`).join('')
+      : `<tr><td colspan="2" class="empty">No sites yet</td></tr>`;
+  }
+}
+
+function renderAnalyticsUsers(rows) {
+  const tbody = document.getElementById('analytics-users-tbody');
+  if (!tbody) return;
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="empty">No user data yet</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows.map(r =>
+    `<tr>
+       <td><strong>${esc(r.username)}</strong><br><span style="color:var(--muted);font-size:0.8rem;">${esc(r.email)}</span></td>
+       <td>${r.event_count}</td>
+       <td>${Number(r.input_tokens).toLocaleString()}</td>
+       <td>${Number(r.output_tokens).toLocaleString()}</td>
+       <td style="font-weight:600;">$${Number(r.total_cost_usd).toFixed(4)}</td>
+       <td>${r.last_activity ? new Date(r.last_activity).toLocaleDateString() : '—'}</td>
+     </tr>`
+  ).join('');
+}
+
 </script>
 </body>
 </html>

@@ -87,3 +87,8 @@ CREATE TABLE IF NOT EXISTS session_snapshots (
   UNIQUE (chat_session_id, snapshot_index)
 );
 CREATE INDEX IF NOT EXISTS session_snapshots_session_idx ON session_snapshots (chat_session_id);
+
+-- ── Usage tracking (added via applyMigrations / migrate-usage.js) ──────────────
+-- See web/db/migrate-usage.js for the full DDL.
+-- usage_events: one row per Claude API call (tokens, cost, event_type, model)
+-- revision_feedback: user thumbs up/down on each revision (linked to usage_event)

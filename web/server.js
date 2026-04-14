@@ -399,7 +399,9 @@ async function callClaude(model, systemPrompt, userContent, onToken, maxTokens =
           onToken?.(chunk.delta.text);
         }
       }
-      return full;
+      const finalMsg = await stream.finalMessage();
+      const usage = finalMsg.usage ?? { input_tokens: 0, output_tokens: 0 };
+      return { text: full, usage };
     } catch (e) {
       if (isOverloadedError(e) && attempt < 3) {
         const wait = delays[attempt] ?? 30000;
@@ -427,7 +429,9 @@ async function callClaudeMessages(model, systemPrompt, messages, onToken, maxTok
           onToken?.(chunk.delta.text);
         }
       }
-      return full;
+      const finalMsg = await stream.finalMessage();
+      const usage = finalMsg.usage ?? { input_tokens: 0, output_tokens: 0 };
+      return { text: full, usage };
     } catch (e) {
       if (isOverloadedError(e) && attempt < 3) {
         const wait = delays[attempt] ?? 30000;
@@ -471,7 +475,44 @@ async function analyzeImageWithClaude(base64Image, mimeType) {
     max_tokens: 1024,
     messages: [{ role: "user", content }],
   });
-  return response.content[0]?.text ?? "";
+  return { text: response.content[0]?.text ?? "", usage: response.usage ?? { input_tokens: 0, output_tokens: 0 } };
+}
+
+// ── Usage tracking ────────────────────────────────────────────────────────────
+
+const INPUT_COST_PER_TOKEN  = 3.00  / 1_000_000; // $3.00/1M input tokens (Sonnet 4.6)
+const OUTPUT_COST_PER_TOKEN = 15.00 / 1_000_000; // $15.00/1M output tokens
+
+async function trackUsage(chatSessionId, userId, eventType, usage, model, metadata = null) {
+  try {
+    const inp = usage?.input_tokens  ?? 0;
+    const out = usage?.output_tokens ?? 0;
+    const inCost  = inp * INPUT_COST_PER_TOKEN;
+    const outCost = out * OUTPUT_COST_PER_TOKEN;
+    const row = await queryOne(
+      `INSERT INTO usage_events
+         (chat_session_id, user_id, model, event_type,
+          input_tokens, output_tokens, input_cost_usd, output_cost_usd, total_cost_usd, metadata)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)
+       RETURNING id`,
+      [
+        chatSessionId ?? null,
+        userId ?? null,
+        model,
+        eventType,
+        inp,
+        out,
+        inCost.toFixed(8),
+        outCost.toFixed(8),
+        (inCost + outCost).toFixed(8),
+        metadata ? JSON.stringify(metadata) : null,
+      ]
+    );
+    return row?.id ?? null;
+  } catch (e) {
+    console.error("[usage] trackUsage failed:", e.message);
+    return null;
+  }
 }
 
 // ── Vision model helpers ───────────────────────────────────────────────────────
@@ -646,7 +687,7 @@ class Session {
   euAnalyzing(done, total) { this.send({ type: "eu-analyzing", done, total }); }
   euBuilding(step)    { this.send({ type: "eu-building", step }); }
   euPreviewReady(url) { this.send({ type: "eu-preview-ready", previewUrl: url }); this.busy = false; }
-  euPatchApplied(url) { this.send({ type: "eu-patch-applied", previewUrl: url }); this.busy = false; }
+  euPatchApplied(url, usageEventId = null) { this.send({ type: "eu-patch-applied", previewUrl: url, usageEventId }); this.busy = false; }
   euPublished(url)    { this.send({ type: "eu-published", url }); this.busy = false; }
   euError(msg)        { this.send({ type: "eu-error", message: msg }); this.busy = false; }
 
@@ -1114,7 +1155,7 @@ async function runPipelineClaude(session, topic, mode, name, images = []) {
       let analysis = null;
       for (let attempt = 1; attempt <= 2; attempt++) {
         try {
-          const raw = await analyzeImageWithClaude(img.data, img.mimeType);
+          const { text: raw } = await analyzeImageWithClaude(img.data, img.mimeType);
           try { analysis = safeParseJSON(raw); } catch { /* retry */ }
           if (analysis) break;
         } catch (err) {
@@ -1157,7 +1198,7 @@ async function runPipelineClaude(session, topic, mode, name, images = []) {
 
   // ── Pass 1 — Clarification round 1 ─────────────────────────────────────────
   session.pass(1, "Generating clarification questions…");
-  const r1Raw = await callClaude(
+  const { text: r1Raw } = await callClaude(
     CLAUDE_MODEL,
     `You are a warm, caring event page creator. Ask 4-5 specific, genuinely curious follow-up questions to build a complete, personal picture of the event. Never ask about anything already mentioned. Cover: who's being honored, the atmosphere they're going for, key moments to capture, any traditions or cultural elements, and the one detail that makes this event uniquely theirs. Sound like a thoughtful friend, not a form.`,
     `Create an event page for:\n\n"${topic}"\n\nAsk 4-5 warm, specific follow-up questions.`,
@@ -1170,7 +1211,7 @@ async function runPipelineClaude(session, topic, mode, name, images = []) {
 
   // ── Pass 2 — Clarification round 2 ─────────────────────────────────────────
   session.pass(2, "Checking if deeper details are needed…");
-  const r2Raw = await callClaude(
+  const { text: r2Raw } = await callClaude(
     CLAUDE_MODEL,
     `You are a warm event page creator. Given the description and answers, decide: do you need 1-2 deeper questions about emotional moments, specific people, or sensory details that would make the page truly unforgettable? If you have enough, respond with exactly one word: SKIP`,
     `Original event:\n"${topic}"\n\nRound 1 answers:\n${r1Answer}\n\nSKIP or ask 1-2 deeper questions.`,
@@ -1233,7 +1274,8 @@ Rules:
   let eventBrief;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      eventBrief = safeParseJSON(await callClaude(CLAUDE_MODEL, brandSystem, fullContext, (t) => session.stream(t)));
+      const { text: brandRaw } = await callClaude(CLAUDE_MODEL, brandSystem, fullContext, (t) => session.stream(t));
+      eventBrief = safeParseJSON(brandRaw);
       if (eventBrief) break;
     } catch {
       if (attempt === 2) throw new Error("Failed to parse brand identity brief");
@@ -1271,12 +1313,13 @@ Rules:
   let contentDoc;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      contentDoc = safeParseJSON(await callClaude(
+      const { text: copyRaw } = await callClaude(
         CLAUDE_MODEL,
         copySystem,
         `Brand identity brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nFull context:\n${fullContext}`,
         (t) => session.stream(t)
-      ));
+      );
+      contentDoc = safeParseJSON(copyRaw);
       if (contentDoc) break;
     } catch {
       if (attempt === 2) throw new Error("Failed to parse content document");
@@ -1362,7 +1405,7 @@ IntersectionObserver adds "visible" when element enters viewport. Stagger nth-ch
 • JSON-LD structured data: <script type="application/ld+json">{"@type":"Event",...}</script>
 ${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}`;
 
-  const rawHtml = await callClaude(
+  const { text: rawHtml } = await callClaude(
     CLAUDE_MODEL,
     claudeHtmlSystem,
     `Brand brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContent:\n${JSON.stringify(contentDoc, null, 2)}`,
@@ -1509,15 +1552,18 @@ async function processEuPhotos(session, files) {
     session.euAnalyzing(i, normalized.length);
     const img = normalized[i];
     let analysis = null;
+    let imgUsage = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const raw = await analyzeImageWithClaude(img.data, img.mimeType);
+        const { text: raw, usage } = await analyzeImageWithClaude(img.data, img.mimeType);
+        imgUsage = usage;
         try { analysis = safeParseJSON(raw); } catch { /* retry */ }
         if (analysis) break;
       } catch (e) {
         if (attempt === 2) console.error(`[EU] Vision error for ${img.filename}: ${e.message}`);
       }
     }
+    if (imgUsage) trackUsage(session.chatSessionId, session.userId, 'image_analysis', imgUsage, CLAUDE_MODEL, { filename: img.filename }).catch(() => {});
     const finalAnalysis = analysis ?? { recommended_placement: "gallery", mood: "celebratory", dominant_colors: [], design_notes: "" };
     session.euImageAnalyses.push({
       filename: img.filename, data: img.data, mimeType: img.mimeType,
@@ -1595,7 +1641,8 @@ async function suggestMoreOptions(session, questionId, questionLabel, questionTy
   const system = `You generate additional question options for an event website questionnaire. Return ONLY a valid JSON array with no prose or markdown. Each element: {"value":"snake_case","label":"Display Label","emoji":"optional_emoji"}.`;
   const prompt = `Generate 4 more ${typeHint} for the question: "${questionLabel}"\nAlready shown values (do NOT repeat): ${existingValues.join(', ') || 'none'}\nMake options concrete, evocative, and varied. No duplicates.`;
   try {
-    const raw = await callClaudeMessages(CLAUDE_MODEL, system, [{ role: "user", content: prompt }], null, 512);
+    const { text: raw, usage } = await callClaudeMessages(CLAUDE_MODEL, system, [{ role: "user", content: prompt }], null, 512);
+    trackUsage(session.chatSessionId, session.userId, 'suggest_more_options', usage, CLAUDE_MODEL).catch(() => {});
     const options = safeParseJSON(raw);
     if (!Array.isArray(options)) throw new Error("Expected array");
     session.send({ type: 'eu-more-options', questionId, options, multi, questionType });
@@ -1737,6 +1784,7 @@ async function loadOrCreateChatSession(session, specificId = null) {
       const inRevision = existing.state === "revision" || existing.state === "done";
       session.send({
         type: "eu-resume",
+        chatSessionId: session.chatSessionId,
         state: existing.state,
         euHistory: session.euHistory,
         sitePreviewUrl,
@@ -1752,6 +1800,7 @@ async function loadOrCreateChatSession(session, specificId = null) {
         [session.userId]
       );
       session.chatSessionId = row.id;
+      session.send({ type: "eu-session-created", chatSessionId: row.id });
       console.log(`[WS] Created new chat session ${row.id} for user ${session.userId}`);
     }
   } catch (e) {
@@ -1794,7 +1843,8 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
 
   for (let q = startFromIndex; q < 11; q++) {
     if (session.aborted || session.euGenId !== genId) return;
-    const raw = await callClaudeMessages(CLAUDE_MODEL, EU_CONVERSATION_SYSTEM, session.euHistory, null, 2048);
+    const { text: raw, usage: convUsage } = await callClaudeMessages(CLAUDE_MODEL, EU_CONVERSATION_SYSTEM, session.euHistory, null, 2048);
+    trackUsage(session.chatSessionId, session.userId, 'conversation_turn', convUsage, CLAUDE_MODEL, { question_index: q }).catch(() => {});
     if (session.euGenId !== genId) return; // Check after async call in case of restart
     session.euHistory.push({ role: "assistant", content: raw });
 
@@ -1880,7 +1930,9 @@ Rules: date_display must be a real string — use "Date TBA" if unknown, NEVER l
   let eventBrief;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      eventBrief = safeParseJSON(await callClaude(CLAUDE_MODEL, brandSystem, fullContext, null));
+      const { text: brandRaw, usage: brandUsage } = await callClaude(CLAUDE_MODEL, brandSystem, fullContext, null);
+      trackUsage(session.chatSessionId, session.userId, 'build_brand_brief', brandUsage, CLAUDE_MODEL).catch(() => {});
+      eventBrief = safeParseJSON(brandRaw);
       if (eventBrief) break;
     } catch { if (attempt === 2) throw new Error("Failed to create brand brief"); }
   }
@@ -1903,11 +1955,13 @@ Rules: story_paragraphs = exactly 3 paragraphs of 4–6 sentences each. pull_quo
   let contentDoc;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      contentDoc = safeParseJSON(await callClaude(
+      const { text: copyRaw, usage: copyUsage } = await callClaude(
         CLAUDE_MODEL, copySystem,
         `Brand brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContext:\n${fullContext}`,
         null
-      ));
+      );
+      trackUsage(session.chatSessionId, session.userId, 'build_copywriting', copyUsage, CLAUDE_MODEL).catch(() => {});
+      contentDoc = safeParseJSON(copyRaw);
       if (contentDoc) break;
     } catch { if (attempt === 2) throw new Error("Failed to write copy"); }
   }
@@ -1977,11 +2031,12 @@ overflow-x: hidden on html and body. All images: width:100%; object-fit:cover.
 ZERO placeholder text — use "Date TBA" if date unknown, never "[Insert Date]".
 Alt text on every <img>.${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}`;
 
-  const rawHtml = await callClaude(
+  const { text: rawHtml, usage: htmlUsage } = await callClaude(
     CLAUDE_MODEL, htmlSystem,
     `Brand brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContent:\n${JSON.stringify(contentDoc, null, 2)}`,
     null, 48000, true
   );
+  trackUsage(session.chatSessionId, session.userId, 'build_html_generation', htmlUsage, CLAUDE_MODEL).catch(() => {});
   if (session.aborted) return;
 
   let html = rawHtml.trim();
@@ -2040,10 +2095,14 @@ Rules:
 - IDs in the patch must exactly match IDs in the HTML.
 - Keep replacements complete and valid HTML — don't truncate.`;
 
-  const patches = await callClaude(
+  const { text: patches, usage: revUsage } = await callClaude(
     CLAUDE_MODEL, revisionSystem,
     `Revision request: "${request}"\n\nCurrent HTML:\n${session.euRawHtml}`,
     null, 32000
+  );
+  const usageEventId = await trackUsage(
+    session.chatSessionId, session.userId, 'revision', revUsage, CLAUDE_MODEL,
+    { revision_request: request.slice(0, 500) }
   );
   if (session.aborted) return;
 
@@ -2067,7 +2126,7 @@ Rules:
     );
   }
 
-  session.euPatchApplied(`/preview/${session.euSiteName}/`);
+  session.euPatchApplied(`/preview/${session.euSiteName}/`, usageEventId);
 }
 
 // ── Resume an existing site for editing (no prior chat session) ────────────────
@@ -2100,6 +2159,7 @@ async function resumeSiteForEditing(session, siteId) {
 
   session.send({
     type: "eu-resume",
+    chatSessionId: session.chatSessionId,
     state: "revision",
     euHistory: [],
     sitePreviewUrl: `/preview/${site.name}/`,
@@ -2306,6 +2366,119 @@ app.get("/api/my-sites", requireAuth, async (req, res) => {
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
+});
+
+// ── Revision feedback ──────────────────────────────────────────────────────────
+app.post("/api/feedback/revision", requireAuth, async (req, res) => {
+  try {
+    const { chatSessionId, usageEventId, vote, revisionRequest } = req.body ?? {};
+    if (!["up", "down"].includes(vote)) return res.status(400).json({ error: "vote must be 'up' or 'down'" });
+    await query(
+      `INSERT INTO revision_feedback (chat_session_id, user_id, usage_event_id, vote, revision_request)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [chatSessionId ?? null, req.session.userId, usageEventId ?? null, vote, revisionRequest?.slice(0, 2000) ?? null]
+    );
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Analytics ──────────────────────────────────────────────────────────────────
+app.get("/api/analytics/summary", requireAdmin, async (req, res) => {
+  try {
+    const [totalsRow, byType, daily, feedbackRow, storageStats] = await Promise.all([
+      queryOne(`
+        SELECT
+          COALESCE(SUM(input_tokens), 0)::BIGINT   AS total_input_tokens,
+          COALESCE(SUM(output_tokens), 0)::BIGINT  AS total_output_tokens,
+          COALESCE(SUM(total_cost_usd), 0)::FLOAT  AS total_cost_usd,
+          COUNT(*)::INT                             AS total_events
+        FROM usage_events
+      `),
+      query(`
+        SELECT event_type,
+          SUM(input_tokens)::INT    AS input_tokens,
+          SUM(output_tokens)::INT   AS output_tokens,
+          SUM(total_cost_usd)::FLOAT AS cost_usd,
+          COUNT(*)::INT             AS call_count
+        FROM usage_events
+        GROUP BY event_type
+        ORDER BY cost_usd DESC
+      `),
+      query(`
+        SELECT DATE(created_at) AS day,
+          SUM(total_cost_usd)::FLOAT  AS cost_usd,
+          SUM(input_tokens)::INT      AS input_tokens,
+          SUM(output_tokens)::INT     AS output_tokens,
+          COUNT(*)::INT               AS call_count
+        FROM usage_events
+        WHERE created_at >= now() - INTERVAL '30 days'
+        GROUP BY day
+        ORDER BY day ASC
+      `),
+      queryOne(`
+        SELECT
+          COUNT(*) FILTER (WHERE vote = 'up')::INT   AS thumbs_up,
+          COUNT(*) FILTER (WHERE vote = 'down')::INT AS thumbs_down,
+          COUNT(*)::INT                               AS total
+        FROM revision_feedback
+      `),
+      query(`
+        SELECT relname AS table_name,
+          pg_size_pretty(pg_total_relation_size(c.oid)) AS size_pretty,
+          pg_total_relation_size(c.oid)::BIGINT          AS size_bytes,
+          reltuples::BIGINT                              AS estimated_rows
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind = 'r'
+        ORDER BY pg_total_relation_size(c.oid) DESC
+      `),
+    ]);
+    res.json({ totals: totalsRow, byType, daily, feedback: feedbackRow, storageStats });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get("/api/analytics/storage", requireAdmin, (req, res) => {
+  try {
+    function dirSize(dir) {
+      let total = 0;
+      if (!fs.existsSync(dir)) return total;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) total += dirSize(full);
+        else if (entry.isFile()) total += fs.statSync(full).size;
+      }
+      return total;
+    }
+    const totalBytes = dirSize(TEST_SITES_DIR);
+    const perSite = [];
+    if (fs.existsSync(TEST_SITES_DIR)) {
+      for (const entry of fs.readdirSync(TEST_SITES_DIR, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        perSite.push({ name: entry.name, size_bytes: dirSize(path.join(TEST_SITES_DIR, entry.name)) });
+      }
+      perSite.sort((a, b) => b.size_bytes - a.size_bytes);
+    }
+    res.json({ totalBytes, siteCount: perSite.length, perSite: perSite.slice(0, 20) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get("/api/analytics/users", requireAdmin, async (req, res) => {
+  try {
+    const rows = await query(`
+      SELECT u.id, u.username, u.email,
+        COALESCE(SUM(ue.total_cost_usd), 0)::FLOAT AS total_cost_usd,
+        COALESCE(SUM(ue.input_tokens), 0)::INT      AS input_tokens,
+        COALESCE(SUM(ue.output_tokens), 0)::INT     AS output_tokens,
+        COUNT(ue.id)::INT                           AS event_count,
+        MAX(ue.created_at)                          AS last_activity
+      FROM users u
+      LEFT JOIN usage_events ue ON ue.user_id = u.id
+      WHERE u.role = 'user'
+      GROUP BY u.id, u.username, u.email
+      ORDER BY total_cost_usd DESC
+    `);
+    res.json(rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // ── Test sites ─────────────────────────────────────────────────────────────────
@@ -2526,6 +2699,51 @@ wss.on("connection", (ws, req) => {
 
 async function applyMigrations() {
   await pool.query(`ALTER TABLE sites ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ`);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS usage_events (
+      id               UUID          PRIMARY KEY DEFAULT gen_random_uuid(),
+      chat_session_id  UUID          REFERENCES chat_sessions(id) ON DELETE SET NULL,
+      user_id          UUID          REFERENCES users(id) ON DELETE SET NULL,
+      model            TEXT          NOT NULL,
+      event_type       TEXT          NOT NULL
+                                     CHECK (event_type IN (
+                                       'conversation_turn',
+                                       'image_analysis',
+                                       'build_brand_brief',
+                                       'build_copywriting',
+                                       'build_html_generation',
+                                       'revision',
+                                       'suggest_more_options'
+                                     )),
+      input_tokens     INTEGER       NOT NULL DEFAULT 0,
+      output_tokens    INTEGER       NOT NULL DEFAULT 0,
+      input_cost_usd   NUMERIC(12,8) NOT NULL DEFAULT 0,
+      output_cost_usd  NUMERIC(12,8) NOT NULL DEFAULT 0,
+      total_cost_usd   NUMERIC(12,8) NOT NULL DEFAULT 0,
+      metadata         JSONB,
+      created_at       TIMESTAMPTZ   NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS usage_events_session_idx ON usage_events (chat_session_id);
+    CREATE INDEX IF NOT EXISTS usage_events_user_idx    ON usage_events (user_id);
+    CREATE INDEX IF NOT EXISTS usage_events_type_idx    ON usage_events (event_type);
+    CREATE INDEX IF NOT EXISTS usage_events_date_idx    ON usage_events (created_at DESC);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS revision_feedback (
+      id               UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+      chat_session_id  UUID        REFERENCES chat_sessions(id) ON DELETE SET NULL,
+      user_id          UUID        REFERENCES users(id) ON DELETE SET NULL,
+      usage_event_id   UUID        REFERENCES usage_events(id) ON DELETE SET NULL,
+      vote             TEXT        NOT NULL CHECK (vote IN ('up', 'down')),
+      revision_request TEXT,
+      created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS revision_feedback_session_idx ON revision_feedback (chat_session_id);
+    CREATE INDEX IF NOT EXISTS revision_feedback_user_idx    ON revision_feedback (user_id);
+  `);
+
   console.log("[db] migrations applied");
 }
 

@@ -40,6 +40,14 @@
     .msg.system .bubble { background: #fef9c3; border: 1px solid #fde68a; color: #78350f; font-size: 0.85rem; border-radius: 12px; align-self: center; max-width: 100%; }
     .msg.system { align-self: center; max-width: 90%; }
 
+    /* Revision feedback buttons */
+    .feedback-row { display: flex; gap: 0.4rem; margin-top: 0.5rem; }
+    .feedback-btn { background: none; border: 1px solid var(--border); border-radius: 999px; cursor: pointer; font-size: 1rem; padding: 0.2rem 0.55rem; transition: background 0.15s, border-color 0.15s; line-height: 1.4; }
+    .feedback-btn:hover { background: var(--surface-2); border-color: var(--brand); }
+    .feedback-btn.voted-up   { background: #d1fae5; border-color: #16a34a; }
+    .feedback-btn.voted-down { background: #fee2e2; border-color: #dc2626; }
+    .feedback-btn.disabled   { opacity: 0.4; cursor: default; pointer-events: none; }
+
     /* Phase status pill */
     #phase-pill { display: none; align-self: center; background: var(--brand); color: white; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.05em; padding: 0.3rem 0.8rem; border-radius: 999px; text-transform: uppercase; }
 
@@ -388,6 +396,9 @@ let ws = null;
 let phase = 'idle'; // idle | planning | analyzing | building | revision | revising
 let mySites = [];
 let isSwitchingSession = false;
+let currentChatSessionId = null;
+let lastRevisionUsageEventId = null;
+let lastRevisionRequest = null;
 let currentQuestion = null;
 let selectedValues = [];
 let customColors = ['#7c3aed','#a78bfa','#ddd6fe','#1e1b4b'];
@@ -425,6 +436,9 @@ function send(data) {
 
 function handleMessage(msg) {
   switch (msg.type) {
+    case 'eu-session-created':
+      currentChatSessionId = msg.chatSessionId;
+      break;
     case 'eu-resume':
       handleResume(msg);
       break;
@@ -459,7 +473,8 @@ function handleMessage(msg) {
     case 'eu-patch-applied':
       setPhase('revision');
       refreshPreview(msg.previewUrl);
-      addMsg('ai', 'Done! I\'ve applied your changes. How does it look?');
+      lastRevisionUsageEventId = msg.usageEventId ?? null;
+      addRevisionDoneMsg("Done! I've applied your changes. How does it look?");
       break;
     case 'eu-published':
       setPhase('revision');
@@ -481,6 +496,7 @@ function handleMessage(msg) {
 
 // ── Session resume ────────────────────────────────────────────────────────────────
 function handleResume(msg) {
+  if (msg.chatSessionId) currentChatSessionId = msg.chatSessionId;
   if (isSwitchingSession) {
     clearChatUI();
     isSwitchingSession = false;
@@ -716,6 +732,54 @@ function addMsg(role, html) {
 
 function addUserMsg(text) {
   addMsg('user', escHtml(text));
+}
+
+function addRevisionDoneMsg(text) {
+  const messages = document.getElementById('messages');
+  const div = document.createElement('div');
+  div.className = 'msg ai';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = text;
+  const feedbackRow = document.createElement('div');
+  feedbackRow.className = 'feedback-row';
+  const upBtn = document.createElement('button');
+  upBtn.className = 'feedback-btn';
+  upBtn.title = 'Looks great!';
+  upBtn.textContent = '👍';
+  const downBtn = document.createElement('button');
+  downBtn.className = 'feedback-btn';
+  downBtn.title = 'Needs improvement';
+  downBtn.textContent = '👎';
+  upBtn.addEventListener('click', () => submitFeedback('up', upBtn, downBtn));
+  downBtn.addEventListener('click', () => submitFeedback('down', upBtn, downBtn));
+  feedbackRow.appendChild(upBtn);
+  feedbackRow.appendChild(downBtn);
+  div.appendChild(bubble);
+  div.appendChild(feedbackRow);
+  messages.appendChild(div);
+  messages.scrollTop = messages.scrollHeight;
+}
+
+async function submitFeedback(vote, upBtn, downBtn) {
+  upBtn.classList.add('disabled');
+  downBtn.classList.add('disabled');
+  if (vote === 'up') upBtn.classList.add('voted-up');
+  else downBtn.classList.add('voted-down');
+  try {
+    await fetch('/api/feedback/revision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chatSessionId: currentChatSessionId,
+        usageEventId: lastRevisionUsageEventId,
+        vote,
+        revisionRequest: lastRevisionRequest,
+      }),
+    });
+  } catch (e) {
+    console.error('[feedback] submit failed:', e);
+  }
 }
 
 function addQAMsg(questionLabel, answerText, onEdit) {
@@ -1395,6 +1459,7 @@ function sendRevision() {
   ta.rows = 2;
   setPhase('revising');
   addMsg('ai', 'On it! Applying your changes...');
+  lastRevisionRequest = request;
   send({ type: 'eu-revise', request });
 
   // Clear pending photos after sending
