@@ -1642,18 +1642,28 @@ async function saveImageAnalysisRecord(chatSessionId, img, sortOrder) {
   }
 }
 
-async function loadOrCreateChatSession(session) {
+async function loadOrCreateChatSession(session, specificId = null) {
   try {
-    // Look for an existing non-idle chat session for this user
-    const existing = await queryOne(
-      `SELECT cs.id, cs.state, cs.eu_context, cs.eu_raw_html, cs.eu_brand_brief,
-              cs.eu_gen_id, cs.event_hint, s.name AS site_name
-       FROM chat_sessions cs
-       LEFT JOIN sites s ON s.id = cs.site_id
-       WHERE cs.user_id = $1 AND cs.state != 'idle'
-       ORDER BY cs.updated_at DESC LIMIT 1`,
-      [session.userId]
-    );
+    // When specificId is provided, load that exact session (ownership verified).
+    // Otherwise fall back to the most recent non-idle session for this user.
+    const existing = specificId
+      ? await queryOne(
+          `SELECT cs.id, cs.state, cs.eu_context, cs.eu_raw_html, cs.eu_brand_brief,
+                  cs.eu_gen_id, cs.event_hint, s.name AS site_name
+           FROM chat_sessions cs
+           LEFT JOIN sites s ON s.id = cs.site_id
+           WHERE cs.id = $1 AND cs.user_id = $2`,
+          [specificId, session.userId]
+        )
+      : await queryOne(
+          `SELECT cs.id, cs.state, cs.eu_context, cs.eu_raw_html, cs.eu_brand_brief,
+                  cs.eu_gen_id, cs.event_hint, s.name AS site_name
+           FROM chat_sessions cs
+           LEFT JOIN sites s ON s.id = cs.site_id
+           WHERE cs.user_id = $1 AND cs.state != 'idle'
+           ORDER BY cs.updated_at DESC LIMIT 1`,
+          [session.userId]
+        );
 
     if (existing) {
       session.chatSessionId = existing.id;
@@ -1672,7 +1682,10 @@ async function loadOrCreateChatSession(session) {
       );
       session.euHistory = messages.map((m) => ({
         role: m.role,
-        content: typeof m.content === "string" ? JSON.parse(m.content) : m.content,
+        content: (() => {
+          if (typeof m.content !== "string") return m.content;
+          try { return JSON.parse(m.content); } catch { return m.content; }
+        })(),
       }));
 
       // Rebuild euHistorySnapshots
@@ -1683,7 +1696,10 @@ async function loadOrCreateChatSession(session) {
       );
       session.euHistorySnapshots = [];
       for (const snap of snapshots) {
-        const hist = typeof snap.eu_history === "string" ? JSON.parse(snap.eu_history) : snap.eu_history;
+        const hist = (() => {
+          if (typeof snap.eu_history !== "string") return snap.eu_history;
+          try { return JSON.parse(snap.eu_history); } catch { return snap.eu_history; }
+        })();
         session.euHistorySnapshots[snap.snapshot_index] = hist;
       }
 
@@ -1701,7 +1717,18 @@ async function loadOrCreateChatSession(session) {
       }));
 
       // Send resume payload to client
-      const sitePreviewUrl = existing.site_name ? `/preview/${existing.site_name}/` : null;
+      // Only expose the preview URL when in a state where the linked site was produced
+      // by this conversation. During planning/building the site_id may still point to a
+      // previous site, so sending the URL would load the wrong canvas.
+      const sitePreviewUrl =
+        (existing.state === "revision" || existing.state === "done") && existing.site_name
+          ? `/preview/${existing.site_name}/`
+          : null;
+      // When switching to a specific session, bump updated_at so it auto-resumes next time.
+      if (specificId) {
+        await query(`UPDATE chat_sessions SET updated_at = now() WHERE id = $1`, [existing.id]);
+      }
+
       session.send({
         type: "eu-resume",
         state: existing.state,
@@ -1739,7 +1766,7 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
     if (session.chatSessionId) {
       await query(
         `UPDATE chat_sessions SET state = 'planning', event_hint = $1, eu_gen_id = $2,
-         eu_context = NULL, eu_raw_html = NULL, eu_brand_brief = NULL, updated_at = now()
+         eu_context = NULL, eu_raw_html = NULL, eu_brand_brief = NULL, site_id = NULL, updated_at = now()
          WHERE id = $3`,
         [eventHint, genId, session.chatSessionId]
       );
@@ -2076,12 +2103,13 @@ const sessionMiddleware = session({
 });
 app.use(sessionMiddleware);
 
-// ── Static + page routes ───────────────────────────────────────────────────────
-app.use(express.static(path.join(__dirname, "public")));
-
+// ── Page routes (must come before express.static so auth middleware runs first) ──
 app.get("/login", (req, res) => res.sendFile(path.join(__dirname, "public", "login.html")));
 app.get("/create", requireAuth, (req, res) => res.sendFile(path.join(__dirname, "public", "create.html")));
 app.get("/", requireAdmin, (req, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
+
+// ── Static assets (index:false prevents express.static from auto-serving index.html at /) ──
+app.use(express.static(path.join(__dirname, "public"), { index: false }));
 
 // ── Auth routes ────────────────────────────────────────────────────────────────
 
@@ -2177,6 +2205,37 @@ app.delete("/api/deployments/:id", requireAdmin, async (req, res) => {
 // ── Capabilities ───────────────────────────────────────────────────────────────
 app.get("/api/capabilities", requireAuth, (req, res) => {
   res.json({ claudeAvailable: !!anthropic });
+});
+
+// ── My sites (current user) ────────────────────────────────────────────────────
+app.get("/api/my-sites", requireAuth, async (req, res) => {
+  try {
+    const rows = await query(
+      `SELECT s.id, s.name, s.status, s.vercel_url, s.created_at,
+              cs.id AS chat_session_id, cs.event_hint, cs.state AS chat_state
+       FROM sites s
+       LEFT JOIN chat_sessions cs ON cs.site_id = s.id
+       WHERE s.user_id = $1 AND s.status != 'deleted'
+       ORDER BY s.created_at DESC`,
+      [req.session.userId]
+    );
+    const sites = rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      status: r.status,
+      vercel_url: r.vercel_url,
+      created_at: r.created_at,
+      chat_session: r.chat_session_id
+        ? { id: r.chat_session_id, event_hint: r.event_hint, state: r.chat_state }
+        : null,
+    }));
+    res.json({
+      sites,
+      stats: { total: sites.length, published: sites.filter((s) => s.status === "published").length },
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
 // ── Test sites ─────────────────────────────────────────────────────────────────
@@ -2368,6 +2427,15 @@ wss.on("connection", (ws, req) => {
       session.busy = true;
       runEuPublish(session)
         .catch((e) => { console.error("[WS] eu-publish error:", e); session.euError(e.message); });
+    }
+
+    // ── Switch to a specific chat session (My Sites → Continue) ─────────────
+    if (msg.type === "eu-load-session") {
+      const { chatSessionId } = msg;
+      if (!chatSessionId) return;
+      if (session.busy) return session.euError("A task is in progress. Please wait.");
+      loadOrCreateChatSession(session, chatSessionId)
+        .catch((e) => { console.error("[WS] eu-load-session error:", e); session.euError("Failed to load session."); });
     }
 
   });

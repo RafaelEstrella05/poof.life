@@ -212,10 +212,14 @@
         });
         const data = await res.json();
         if (!res.ok) { errEl.textContent = data.error ?? 'Login failed'; return; }
-        // Admins go to the admin panel by default; regular users go to /create
+        const isAdmin = data.user?.role === 'admin';
         const dest = getNextUrl();
-        const defaultDest = data.user?.role === 'admin' ? '/' : '/create';
-        window.location.replace(dest === '/create' && data.user?.role === 'admin' ? defaultDest : dest);
+        // Admins: respect ?next but default to admin panel if no meaningful next.
+        // Regular users: never send to '/' (admin panel) — fall back to /create.
+        const redirect = isAdmin
+          ? (dest === '/create' ? '/' : dest)
+          : (dest === '/' ? '/create' : dest);
+        window.location.replace(redirect);
       } catch {
         errEl.textContent = 'Network error. Please try again.';
       } finally {
