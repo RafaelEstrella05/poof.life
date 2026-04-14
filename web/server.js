@@ -201,8 +201,24 @@ function safeParseJSON(text) {
     cleaned = cleaned.replace(/^```[^\n]*\n/, "").replace(/```\s*$/, "").trim();
   }
   const start = cleaned.search(/[{[]/);
-  const end = Math.max(cleaned.lastIndexOf("}"), cleaned.lastIndexOf("]"));
-  if (start !== -1 && end !== -1) cleaned = cleaned.slice(start, end + 1);
+  if (start === -1) return JSON.parse(cleaned);
+
+  // Track bracket depth so trailing prose (which may contain {} or []) doesn't
+  // fool us into slicing past the actual end of the JSON value.
+  const openChar = cleaned[start];
+  const closeChar = openChar === "{" ? "}" : "]";
+  let depth = 0, inString = false, escape = false, end = -1;
+  for (let i = start; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (escape) { escape = false; continue; }
+    if (ch === "\\" && inString) { escape = true; continue; }
+    if (ch === '"') { inString = !inString; continue; }
+    if (inString) continue;
+    if (ch === openChar) depth++;
+    else if (ch === closeChar && --depth === 0) { end = i; break; }
+  }
+
+  if (end !== -1) cleaned = cleaned.slice(start, end + 1);
   return JSON.parse(cleaned);
 }
 
@@ -313,6 +329,7 @@ function writeSiteFiles(sitePath, rawHtml, imageAnalyses) {
     const imagesDir = path.join(sitePath, "images");
     fs.mkdirSync(imagesDir, { recursive: true });
     for (const img of imageAnalyses) {
+      if (img.data == null) continue; // already on disk; base64 not loaded from DB
       fs.writeFileSync(path.join(imagesDir, img.filename), Buffer.from(img.data, "base64"));
     }
   }
