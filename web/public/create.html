@@ -655,7 +655,7 @@ function clearChatUI() {
   document.getElementById('preview-url').textContent = 'Preview will appear here once your site is ready';
 }
 
-function showMySitesFromHeader() {
+async function showMySitesFromHeader() {
   const backBtn = document.getElementById('landing-back-btn');
   if (backBtn) backBtn.style.display = phase !== 'idle' ? '' : 'none';
   const landing = document.getElementById('landing');
@@ -669,6 +669,15 @@ function showMySitesFromHeader() {
       }
     });
   }
+  // Always refresh the list
+  try {
+    const res = await fetch('/api/my-sites');
+    if (res.ok) {
+      const data = await res.json();
+      mySites = data.sites;
+      renderMySites(data);
+    }
+  } catch (_) {}
 }
 
 // ── Phases ───────────────────────────────────────────────────────────────────────
@@ -1567,6 +1576,10 @@ function hideLanding() {
 
 function startFromHint(hint) {
   if (!hint?.trim()) return;
+
+  // Clear any existing chat/canvas state before starting a new site
+  clearChatUI();
+  currentChatSessionId = null;
 
   // Hide landing
   hideLanding();
