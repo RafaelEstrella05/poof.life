@@ -168,6 +168,8 @@
     #publish-btn:hover { background: #059669; }
     #publish-btn:disabled { background: #6b7280; cursor: not-allowed; }
     #preview-toggle { display: none; }
+    #preview-close-btn { display: none; background: none; border: 1px solid rgba(255,255,255,0.25); border-radius: 8px; color: #a5b4fc; font-size: 0.78rem; padding: 0.3rem 0.65rem; cursor: pointer; font-family: inherit; flex-shrink: 0; white-space: nowrap; }
+    #preview-close-btn:hover { background: rgba(255,255,255,0.08); }
 
     /* Landing screen */
     #landing { position: absolute; inset: 0; background: white; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2rem; transition: opacity 0.3s ease; }
@@ -225,7 +227,16 @@
     /* Mobile */
     @media (max-width: 767px) {
       #chat-panel { max-width: 100%; }
-      #preview-panel { display: none !important; }
+      #preview-panel { display: none; }
+      #preview-panel.mobile-open {
+        display: flex !important;
+        position: fixed;
+        top: 0; left: 0;
+        width: 100vw; height: 100vh;
+        z-index: 1000;
+        flex-direction: column;
+      }
+      #preview-close-btn { display: flex; }
       #preview-toggle { display: flex; }
       .mood-grid { grid-template-columns: repeat(2, 1fr); }
       .font-grid { grid-template-columns: 1fr; }
@@ -323,6 +334,7 @@
     <!-- Preview panel -->
     <div id="preview-panel">
       <div id="preview-header">
+        <button id="preview-close-btn" onclick="closeMobilePreview()">✕ Back</button>
         <span id="preview-url" style="color:#a5b4fc;font-size:0.8rem;">Preview will appear here once your site is ready</span>
         <button id="publish-btn" disabled onclick="publishSite()">Publish to the web ↗</button>
       </div>
@@ -1419,8 +1431,11 @@ function refreshPreview(url) {
 }
 
 function toggleMobilePreview() {
-  const panel = document.getElementById('preview-panel');
-  panel.style.display = panel.style.display === 'flex' ? 'none' : 'flex';
+  document.getElementById('preview-panel').classList.toggle('mobile-open');
+}
+
+function closeMobilePreview() {
+  document.getElementById('preview-panel').classList.remove('mobile-open');
 }
 
 function publishSite() {
