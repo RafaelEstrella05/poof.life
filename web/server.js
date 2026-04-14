@@ -2249,7 +2249,11 @@ app.use(sessionMiddleware);
 // ── Page routes (must come before express.static so auth middleware runs first) ──
 app.get("/login", (req, res) => res.sendFile(path.join(__dirname, "public", "login.html")));
 app.get("/create", requireAuth, (req, res) => res.sendFile(path.join(__dirname, "public", "create.html")));
-app.get("/", requireAdmin, (req, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
+app.get("/", (req, res, next) => {
+  if (!req.session?.userId) return res.redirect("/login?next=/");
+  if (req.session.role !== "admin") return res.redirect("/create");
+  next();
+}, (req, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
 
 // ── Static assets (index:false prevents express.static from auto-serving index.html at /) ──
 app.use(express.static(path.join(__dirname, "public"), { index: false }));
