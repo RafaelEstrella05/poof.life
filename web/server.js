@@ -2065,6 +2065,43 @@ Rules:
   session.euPatchApplied(`/preview/${session.euSiteName}/`);
 }
 
+// ── Resume an existing site for editing (no prior chat session) ────────────────
+async function resumeSiteForEditing(session, siteId) {
+  const site = await queryOne(
+    `SELECT id, name, status, vercel_url FROM sites WHERE id = $1 AND user_id = $2 AND status != 'deleted'`,
+    [siteId, session.userId]
+  );
+  if (!site) return session.euError("Site not found.");
+
+  const htmlPath = path.join(TEST_SITES_DIR, site.name, "index.html");
+  if (!fs.existsSync(htmlPath)) return session.euError("Site files not found on disk.");
+  const rawHtml = fs.readFileSync(htmlPath, "utf-8");
+
+  // Create a fresh chat_session in revision state linked to this site
+  const newRow = await queryOne(
+    `INSERT INTO chat_sessions (user_id, site_id, state, eu_raw_html, event_hint, updated_at)
+     VALUES ($1, $2, 'revision', $3, $4, now()) RETURNING id`,
+    [session.userId, site.id, rawHtml, site.name]
+  );
+
+  session.chatSessionId = newRow.id;
+  session.euRawHtml = rawHtml;
+  session.euSiteName = site.name;
+  session.euSiteId = site.id;
+  session.euHistory = [];
+  session.euHistorySnapshots = [];
+  session.euImageAnalyses = [];
+  session.euContext = null;
+
+  session.send({
+    type: "eu-resume",
+    state: "revision",
+    euHistory: [],
+    sitePreviewUrl: `/preview/${site.name}/`,
+    eventHint: site.name,
+  });
+}
+
 async function runEuPublish(session) {
   if (!session.euRawHtml || !session.euSiteName) { session.euError("No site to publish yet."); return; }
   if (session.aborted) return;
@@ -2444,6 +2481,15 @@ wss.on("connection", (ws, req) => {
       if (session.busy) return session.euError("A task is in progress. Please wait.");
       loadOrCreateChatSession(session, chatSessionId)
         .catch((e) => { console.error("[WS] eu-load-session error:", e); session.euError("Failed to load session."); });
+    }
+
+    // ── Resume a site for editing when no chat session exists (My Sites → Edit) ─
+    if (msg.type === "eu-resume-site") {
+      const { siteId } = msg;
+      if (!siteId) return;
+      if (session.busy) return session.euError("A task is in progress. Please wait.");
+      resumeSiteForEditing(session, siteId)
+        .catch((e) => { console.error("[WS] eu-resume-site error:", e); session.euError("Failed to load site."); });
     }
 
   });

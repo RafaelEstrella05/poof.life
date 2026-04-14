@@ -571,11 +571,19 @@ function renderMySites(data) {
       </div>
       <div class="site-card-actions">
         ${site.vercel_url ? `<a class="site-view-link" href="${escHtml(site.vercel_url)}" target="_blank" rel="noopener">View live ↗</a>` : ''}
-        ${canContinue ? `<button class="site-continue-btn" data-session-id="${escHtml(cs.id)}">Continue →</button>` : ''}
+        ${canContinue
+          ? `<button class="site-continue-btn" data-action="continue">Continue →</button>`
+          : `<button class="site-continue-btn" data-action="edit">Edit →</button>`}
       </div>
     `;
     const btn = card.querySelector('.site-continue-btn');
-    if (btn) btn.addEventListener('click', () => continueSite(cs.id));
+    if (btn) {
+      if (canContinue) {
+        btn.addEventListener('click', () => continueSite(cs.id));
+      } else {
+        btn.addEventListener('click', () => editSite(site.id));
+      }
+    }
     list.appendChild(card);
   }
 
@@ -589,6 +597,11 @@ function escHtml(str) {
 function continueSite(chatSessionId) {
   isSwitchingSession = true;
   send({ type: 'eu-load-session', chatSessionId });
+}
+
+function editSite(siteId) {
+  isSwitchingSession = true;
+  send({ type: 'eu-resume-site', siteId });
 }
 
 function clearChatUI() {
