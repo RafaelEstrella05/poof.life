@@ -1651,7 +1651,8 @@ async function loadOrCreateChatSession(session, specificId = null) {
     const existing = specificId
       ? await queryOne(
           `SELECT cs.id, cs.state, cs.eu_context, cs.eu_raw_html, cs.eu_brand_brief,
-                  cs.eu_gen_id, cs.event_hint, cs.site_id, s.name AS site_name
+                  cs.eu_gen_id, cs.event_hint, cs.site_id, s.name AS site_name,
+                  s.vercel_url AS site_vercel_url, s.published_at AS site_published_at
            FROM chat_sessions cs
            LEFT JOIN sites s ON s.id = cs.site_id
            WHERE cs.id = $1 AND cs.user_id = $2`,
@@ -1659,7 +1660,8 @@ async function loadOrCreateChatSession(session, specificId = null) {
         )
       : await queryOne(
           `SELECT cs.id, cs.state, cs.eu_context, cs.eu_raw_html, cs.eu_brand_brief,
-                  cs.eu_gen_id, cs.event_hint, cs.site_id, s.name AS site_name
+                  cs.eu_gen_id, cs.event_hint, cs.site_id, s.name AS site_name,
+                  s.vercel_url AS site_vercel_url, s.published_at AS site_published_at
            FROM chat_sessions cs
            LEFT JOIN sites s ON s.id = cs.site_id
            WHERE cs.user_id = $1 AND cs.state != 'idle'
@@ -1732,12 +1734,15 @@ async function loadOrCreateChatSession(session, specificId = null) {
         await query(`UPDATE chat_sessions SET updated_at = now() WHERE id = $1`, [existing.id]);
       }
 
+      const inRevision = existing.state === "revision" || existing.state === "done";
       session.send({
         type: "eu-resume",
         state: existing.state,
         euHistory: session.euHistory,
         sitePreviewUrl,
         eventHint: existing.event_hint ?? null,
+        vercelUrl: inRevision ? (existing.site_vercel_url ?? null) : null,
+        publishedAt: inRevision ? (existing.site_published_at ?? null) : null,
       });
       console.log(`[WS] Resumed chat session ${existing.id} (state: ${existing.state}) for user ${session.userId}`);
     } else {
@@ -2068,7 +2073,7 @@ Rules:
 // ── Resume an existing site for editing (no prior chat session) ────────────────
 async function resumeSiteForEditing(session, siteId) {
   const site = await queryOne(
-    `SELECT id, name, status, vercel_url FROM sites WHERE id = $1 AND user_id = $2 AND status != 'deleted'`,
+    `SELECT id, name, status, vercel_url, published_at FROM sites WHERE id = $1 AND user_id = $2 AND status != 'deleted'`,
     [siteId, session.userId]
   );
   if (!site) return session.euError("Site not found.");
@@ -2099,6 +2104,8 @@ async function resumeSiteForEditing(session, siteId) {
     euHistory: [],
     sitePreviewUrl: `/preview/${site.name}/`,
     eventHint: site.name,
+    vercelUrl: site.vercel_url ?? null,
+    publishedAt: site.published_at ?? null,
   });
 }
 
@@ -2114,7 +2121,21 @@ async function runEuPublish(session) {
   while (true) {
     if (session.aborted) return;
     const info = await getDeploymentStatus(deployment.id);
-    if (info.readyState === "READY") { session.euPublished(`https://${info.url}`); return; }
+    if (info.readyState === "READY") {
+      const url = `https://${info.url}`;
+      let publishedAt = null;
+      if (session.euSiteId) {
+        const updated = await queryOne(
+          `UPDATE sites SET status = 'published', vercel_url = $1, published_at = now()
+           WHERE id = $2 RETURNING published_at`,
+          [url, session.euSiteId]
+        );
+        publishedAt = updated?.published_at ?? null;
+      }
+      session.send({ type: "eu-published", url, publishedAt });
+      session.busy = false;
+      return;
+    }
     if (info.readyState === "ERROR" || info.readyState === "CANCELED") {
       throw new Error(`Deployment ${info.readyState.toLowerCase()}: ${info.errorMessage ?? "unknown"}`);
     }
@@ -2256,12 +2277,16 @@ app.get("/api/capabilities", requireAuth, (req, res) => {
 app.get("/api/my-sites", requireAuth, async (req, res) => {
   try {
     const rows = await query(
-      `SELECT s.id, s.name, s.status, s.vercel_url, s.created_at,
-              cs.id AS chat_session_id, cs.event_hint, cs.state AS chat_state
-       FROM sites s
-       LEFT JOIN chat_sessions cs ON cs.site_id = s.id
-       WHERE s.user_id = $1 AND s.status != 'deleted'
-       ORDER BY s.created_at DESC`,
+      `SELECT * FROM (
+         SELECT DISTINCT ON (s.id)
+                s.id, s.name, s.status, s.vercel_url, s.created_at,
+                cs.id AS chat_session_id, cs.event_hint, cs.state AS chat_state
+         FROM sites s
+         LEFT JOIN chat_sessions cs ON cs.site_id = s.id
+         WHERE s.user_id = $1 AND s.status != 'deleted'
+         ORDER BY s.id, cs.updated_at DESC NULLS LAST
+       ) t
+       ORDER BY t.created_at DESC`,
       [req.session.userId]
     );
     const sites = rows.map((r) => ({
@@ -2499,6 +2524,18 @@ wss.on("connection", (ws, req) => {
 
 // ── Start ──────────────────────────────────────────────────────────────────────
 
-server.listen(PORT, () => {
-  console.log(`poof.life web app → http://localhost:${PORT}`);
-});
+async function applyMigrations() {
+  await pool.query(`ALTER TABLE sites ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ`);
+  console.log("[db] migrations applied");
+}
+
+applyMigrations()
+  .then(() => {
+    server.listen(PORT, () => {
+      console.log(`poof.life web app → http://localhost:${PORT}`);
+    });
+  })
+  .catch((e) => {
+    console.error("[db] migration failed:", e.message);
+    process.exit(1);
+  });

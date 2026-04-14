@@ -164,9 +164,11 @@
     #preview-header { flex-shrink: 0; padding: 0.75rem 1rem; background: #1e1b4b; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
     #preview-url { font-size: 0.8rem; color: #a5b4fc; font-family: monospace; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #preview-iframe { flex: 1; border: none; }
-    #publish-btn { background: #10b981; color: white; border: none; border-radius: 8px; padding: 0.45rem 1rem; font-size: 0.8rem; font-weight: 600; cursor: pointer; font-family: inherit; transition: background 0.15s; white-space: nowrap; flex-shrink: 0; }
+    #publish-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 0.2rem; flex-shrink: 0; }
+    #publish-btn { background: #10b981; color: white; border: none; border-radius: 8px; padding: 0.45rem 1rem; font-size: 0.8rem; font-weight: 600; cursor: pointer; font-family: inherit; transition: background 0.15s; white-space: nowrap; }
     #publish-btn:hover { background: #059669; }
     #publish-btn:disabled { background: #6b7280; cursor: not-allowed; }
+    #publish-status { font-size: 0.68rem; color: #6ee7b7; white-space: nowrap; display: none; }
     #preview-toggle { display: none; }
     #preview-close-btn { display: none; background: none; border: 1px solid rgba(255,255,255,0.25); border-radius: 8px; color: #a5b4fc; font-size: 0.78rem; padding: 0.3rem 0.65rem; cursor: pointer; font-family: inherit; flex-shrink: 0; white-space: nowrap; }
     #preview-close-btn:hover { background: rgba(255,255,255,0.08); }
@@ -336,7 +338,10 @@
       <div id="preview-header">
         <button id="preview-close-btn" onclick="closeMobilePreview()">✕ Back</button>
         <span id="preview-url" style="color:#a5b4fc;font-size:0.8rem;">Preview will appear here once your site is ready</span>
-        <button id="publish-btn" disabled onclick="publishSite()">Publish to the web ↗</button>
+        <div id="publish-wrap">
+          <button id="publish-btn" disabled onclick="publishSite()">Publish to the web ↗</button>
+          <span id="publish-status"></span>
+        </div>
       </div>
       <iframe id="preview-iframe" src="about:blank"></iframe>
     </div>
@@ -462,6 +467,7 @@ function handleMessage(msg) {
       document.getElementById('publish-btn').textContent = 'View live site ↗';
       document.getElementById('publish-btn').onclick = () => window.open(msg.url, '_blank');
       document.getElementById('publish-btn').disabled = false;
+      setPublishStatus(msg.url, msg.publishedAt);
       break;
     case 'eu-more-options':
       appendMoreOptions(msg.questionId, msg.options, msg.multi, msg.questionType);
@@ -514,7 +520,12 @@ function handleResume(msg) {
     setPhase('revision');
     showPreview(msg.sitePreviewUrl);
     addMsg('ai', 'Welcome back! Your site is right where you left it. What would you like to change?');
+    if (msg.vercelUrl) {
+      document.getElementById('publish-btn').textContent = 'View live site ↗';
+      document.getElementById('publish-btn').onclick = () => window.open(msg.vercelUrl, '_blank');
+    }
     document.getElementById('publish-btn').disabled = false;
+    setPublishStatus(msg.vercelUrl ?? null, msg.publishedAt ?? null);
   } else if (msg.state === 'revision') {
     // Site was mid-generation when the page was closed — it didn't finish saving.
     setPhase('planning');
@@ -623,6 +634,7 @@ function clearChatUI() {
   document.getElementById('publish-btn').disabled = true;
   document.getElementById('publish-btn').textContent = 'Publish to the web ↗';
   document.getElementById('publish-btn').onclick = publishSite;
+  setPublishStatus(null, null);
   document.getElementById('preview-iframe').src = 'about:blank';
   document.getElementById('preview-url').textContent = 'Preview will appear here once your site is ready';
 }
@@ -1451,9 +1463,32 @@ function closeMobilePreview() {
   document.getElementById('preview-panel').classList.remove('mobile-open');
 }
 
+function timeAgo(iso) {
+  const secs = Math.floor((Date.now() - new Date(iso)) / 1000);
+  if (secs < 60) return 'just now';
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
+function setPublishStatus(url, publishedAt) {
+  const el = document.getElementById('publish-status');
+  if (!el) return;
+  if (url && publishedAt) {
+    el.textContent = `Last published ${timeAgo(publishedAt)}`;
+    el.style.display = '';
+  } else {
+    el.textContent = '';
+    el.style.display = 'none';
+  }
+}
+
 function publishSite() {
   document.getElementById('publish-btn').disabled = true;
   document.getElementById('publish-btn').textContent = 'Publishing...';
+  setPublishStatus(null, null);
   addMsg('ai', 'Publishing your site to the web — this takes about 30 seconds...');
   send({ type: 'eu-publish' });
 }

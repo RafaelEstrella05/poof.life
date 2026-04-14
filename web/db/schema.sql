@@ -21,16 +21,19 @@ CREATE INDEX IF NOT EXISTS http_sessions_expire_idx ON http_sessions (expire);
 
 -- ── Sites (replaces test-sites/registry.json) ─────────────────────────────────
 CREATE TABLE IF NOT EXISTS sites (
-  id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id     UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name        TEXT        NOT NULL UNIQUE,
-  port        INTEGER,
-  pid         INTEGER,
-  status      TEXT        NOT NULL DEFAULT 'local'
-                          CHECK (status IN ('local', 'published', 'deleted')),
-  vercel_url  TEXT,
-  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  id           UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id      UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name         TEXT        NOT NULL UNIQUE,
+  port         INTEGER,
+  pid          INTEGER,
+  status       TEXT        NOT NULL DEFAULT 'local'
+                           CHECK (status IN ('local', 'published', 'deleted')),
+  vercel_url   TEXT,
+  published_at TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Upgrade: add published_at to existing databases
+ALTER TABLE sites ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS sites_user_id_idx ON sites (user_id);
 
 -- ── Chat sessions ──────────────────────────────────────────────────────────────
