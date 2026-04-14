@@ -52,7 +52,7 @@
     #phase-pill { display: none; align-self: center; background: var(--brand); color: white; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.05em; padding: 0.3rem 0.8rem; border-radius: 999px; text-transform: uppercase; }
 
     /* Survey question card */
-    #question-card { flex-shrink: 0; border-top: 1px solid var(--border); padding: 1.25rem 1.5rem 0.5rem; display: none; }
+    #question-card { flex-shrink: 0; border-top: 1px solid var(--border); padding: 1.25rem 1.5rem 0.5rem; display: none; max-height: 45vh; overflow-y: auto; }
     #question-card.visible { display: block; }
     .q-label { font-weight: 600; font-size: 0.975rem; margin-bottom: 0.25rem; }
     .q-sublabel { font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.85rem; }
@@ -250,6 +250,11 @@
       #preview-toggle { display: flex; }
       .mood-grid { grid-template-columns: repeat(2, 1fr); }
       .font-grid { grid-template-columns: 1fr; }
+      /* Header mobile fixes */
+      #header { padding: 0 0.75rem; }
+      #header > div { gap: 0.4rem; }
+      #header button { padding: 0.25rem 0.5rem; font-size: 0.75rem; }
+      #user-display { display: none; }
     }
   </style>
 </head>
@@ -547,9 +552,12 @@ function handleResume(msg) {
     setPhase('planning');
     addMsg('ai', "Welcome back! It looks like your site didn't finish generating last time. Let's start fresh — what event are you creating?");
   } else if (msg.state === 'planning' || msg.state === 'building') {
-    setPhase('planning');
+    // Disable input while we wait for the server to resend the pending eu-question.
+    // setPhase('planning') is called by the eu-question handler once the question arrives,
+    // so we intentionally do NOT call it here to avoid showing an empty question card.
+    document.getElementById('chat-input').disabled = true;
+    document.getElementById('send-btn').disabled = true;
     addMsg('ai', "Welcome back! Let's continue where we left off.");
-    // Server will send the next eu-question automatically
   }
 }
 

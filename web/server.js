@@ -1810,6 +1810,31 @@ async function loadOrCreateChatSession(session, specificId = null) {
         publishedAt: inRevision ? (existing.site_published_at ?? null) : null,
       });
       console.log(`[WS] Resumed chat session ${existing.id} (state: ${existing.state}) for user ${session.userId}`);
+
+      // For planning/building state, re-run the conversation from the pending question
+      if (!inRevision) {
+        const lastMsg = session.euHistory[session.euHistory.length - 1];
+        if (lastMsg?.role === "assistant") {
+          let pendingParsed = null;
+          try {
+            const raw = typeof lastMsg.content === "string" ? lastMsg.content : JSON.stringify(lastMsg.content);
+            pendingParsed = safeParseJSON(raw);
+          } catch {}
+          if (pendingParsed?.question && !pendingParsed.done) {
+            // Count answered questions to find the right loop index
+            const answeredCount = session.euHistory.filter(
+              (m) => m.role === "user" && typeof m.content === "string" && m.content.startsWith("Answer to")
+            ).length;
+            // Pop the unanswered assistant message — runEuConversation will re-add it via resumedQuestion
+            session.euHistory.pop();
+            const genId = ++session.euGenId;
+            session.busy = true;
+            runEuConversation(session, existing.event_hint ?? "", genId, answeredCount, pendingParsed)
+              .then(() => { if (!session.aborted && session.euGenId === genId) return runEuBuild(session); })
+              .catch((e) => { console.error("[WS] Resume conversation error:", e); session.euError(e.message); });
+          }
+        }
+      }
     } else {
       // Create a fresh chat session row
       const row = await queryOne(
@@ -1826,7 +1851,7 @@ async function loadOrCreateChatSession(session, specificId = null) {
   }
 }
 
-async function runEuConversation(session, eventHint, genId = 0, startFromIndex = 0) {
+async function runEuConversation(session, eventHint, genId = 0, startFromIndex = 0, resumedQuestion = null) {
   if (!anthropic) { session.euError("Claude API is not available."); return; }
   if (session.aborted || session.euGenId !== genId) return;
 
@@ -1860,21 +1885,35 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
 
   for (let q = startFromIndex; q < 11; q++) {
     if (session.aborted || session.euGenId !== genId) return;
-    const { text: raw, usage: convUsage } = await callClaudeMessages(CLAUDE_MODEL, EU_CONVERSATION_SYSTEM, session.euHistory, null, 2048);
-    trackUsage(session.chatSessionId, session.userId, 'conversation_turn', convUsage, CLAUDE_MODEL, { question_index: q }).catch(() => {});
-    if (session.euGenId !== genId) return; // Check after async call in case of restart
-    session.euHistory.push({ role: "assistant", content: raw });
 
     let parsed;
-    try { parsed = safeParseJSON(raw); }
-    catch (e) {
-      console.error("[EU] Bad conversation JSON:", e.message, raw.slice(0, 200));
-      session.euError("Something went wrong parsing AI response. Please refresh and try again.");
-      return;
-    }
+    if (q === startFromIndex && resumedQuestion !== null) {
+      // Resuming: re-push the assistant message that was popped during resume detection,
+      // and skip the LLM call — no additional DB write needed (already persisted).
+      session.euHistory.push({ role: "assistant", content: JSON.stringify(resumedQuestion) });
+      parsed = resumedQuestion;
+    } else {
+      // Serialize history content to strings before sending to Claude (after a reconnect,
+      // assistant message content may be parsed objects rather than raw strings).
+      const apiHistory = session.euHistory.map((m) => ({
+        role: m.role,
+        content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
+      }));
+      const { text: raw, usage: convUsage } = await callClaudeMessages(CLAUDE_MODEL, EU_CONVERSATION_SYSTEM, apiHistory, null, 2048);
+      trackUsage(session.chatSessionId, session.userId, 'conversation_turn', convUsage, CLAUDE_MODEL, { question_index: q }).catch(() => {});
+      if (session.euGenId !== genId) return; // Check after async call in case of restart
+      session.euHistory.push({ role: "assistant", content: raw });
 
-    // Persist assistant message with structured question data
-    await saveChatMessage(session.chatSessionId, "assistant", raw, parsed.done ? null : parsed.question);
+      try { parsed = safeParseJSON(raw); }
+      catch (e) {
+        console.error("[EU] Bad conversation JSON:", e.message, raw.slice(0, 200));
+        session.euError("Something went wrong parsing AI response. Please refresh and try again.");
+        return;
+      }
+
+      // Persist assistant message with structured question data
+      await saveChatMessage(session.chatSessionId, "assistant", raw, parsed.done ? null : parsed.question);
+    }
 
     if (parsed.done) {
       session.euContext = parsed.context_so_far;
