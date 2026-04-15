@@ -661,8 +661,8 @@ class Session {
   }
 
   _deriveState() {
-    if (this.euRawHtml) return "revision";
     if (this.euBuildStep) return "building";
+    if (this.euRawHtml) return "revision";
     if (this.euContext) return "planning";
     if (this.euHistory.length > 0) return "planning";
     return "idle";
@@ -1822,7 +1822,7 @@ async function loadOrCreateChatSession(session, specificId = null) {
       // For planning/building state, re-run the conversation or resume the build
       if (!inRevision) {
         if (existing.state === "building" && session.euBuildStep) {
-          // Resume the build pipeline from the last completed step
+          // Resume the build pipeline from the last completed checkpoint step
           const genId = ++session.euGenId;
           session.busy = true;
           console.log(`[WS] Resuming build from step '${session.euBuildStep}' for session ${existing.id}`);
@@ -2456,7 +2456,7 @@ app.get("/api/my-sites", requireAuth, async (req, res) => {
                 cs.event_hint,
                 cs.state     AS chat_state
          FROM sites s
-         LEFT JOIN chat_sessions cs ON cs.site_id = s.id
+         LEFT JOIN chat_sessions cs ON cs.site_id = s.id AND cs.state IN ('revision', 'done')
          WHERE s.user_id = $1 AND s.status != 'deleted'
          ORDER BY s.id, cs.updated_at DESC NULLS LAST
        ),
@@ -2472,7 +2472,7 @@ app.get("/api/my-sites", requireAuth, async (req, res) => {
          FROM chat_sessions cs
          WHERE cs.user_id = $1
            AND cs.site_id IS NULL
-           AND cs.state IN ('planning', 'building')
+           AND cs.state IN ('planning', 'building', 'revision')
        )
        SELECT * FROM completed
        UNION ALL
@@ -2830,6 +2830,8 @@ wss.on("connection", (ws, req) => {
 
 async function applyMigrations() {
   await pool.query(`ALTER TABLE sites ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS eu_build_step TEXT CHECK (eu_build_step IN ('brand_brief', 'copywriting', 'html'))`);
+  await pool.query(`ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS eu_copy_doc JSONB`);
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS usage_events (
