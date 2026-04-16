@@ -212,6 +212,9 @@
     @keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes spin { to { transform: rotate(360deg); } }
 
+    /* Version badge */
+    #version-badge { position: fixed; bottom: 0.5rem; left: 0.625rem; font-size: 0.6875rem; color: #d1d5db; font-family: monospace; z-index: 9999; pointer-events: none; }
+
     /* My Sites dashboard */
     #my-sites-section { display: none; width: 100%; max-width: 560px; margin-top: 1.75rem; }
     #sites-list { display: flex; flex-direction: column; gap: 0.5rem; max-height: 280px; overflow-y: auto; }
@@ -1663,5 +1666,11 @@ document.getElementById('chat-input').addEventListener('input', function() {
 });
 </script>
 <div id="reconnect-banner"></div>
+<div id="version-badge"></div>
+<script>
+  fetch('/api/version').then(r => r.json()).then(({ version }) => {
+    document.getElementById('version-badge').textContent = `v${version}`;
+  }).catch(() => {});
+</script>
 </body>
 </html>

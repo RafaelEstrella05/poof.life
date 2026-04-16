@@ -729,6 +729,16 @@ textarea.form-control:focus, input.form-control:focus {
   color: var(--muted);
 }
 
+/* ── Footer ── */
+footer {
+  text-align: center;
+  padding: .5rem 1rem;
+  font-size: .6875rem;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
 /* ── Spinning loader ── */
 @keyframes spin { to { transform: rotate(360deg); } }
 .spinner {
@@ -799,6 +809,7 @@ textarea.form-control:focus, input.form-control:focus {
               <th>Name</th>
               <th>Status</th>
               <th>Port</th>
+              <th>Version</th>
               <th>Created</th>
               <th>Actions</th>
             </tr>
@@ -1010,6 +1021,8 @@ textarea.form-control:focus, input.form-control:focus {
   </div>
 
 </main>
+
+<footer id="app-footer">poof.life</footer>
 
 <!-- Preview overlay -->
 <div class="preview-overlay" id="preview-overlay" onclick="closePreview(event)">
@@ -1224,7 +1237,7 @@ async function refreshTestSites() {
 function renderTestTable(sites) {
   const tbody = document.getElementById('test-tbody');
   if (!sites.length) {
-    tbody.innerHTML = `<tr><td colspan="5"><div class="empty"><span class="empty-icon">🧪</span>No test sites found. Generate one!</div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6"><div class="empty"><span class="empty-icon">🧪</span>No test sites found. Generate one!</div></td></tr>`;
     return;
   }
   tbody.innerHTML = sites.map(s => {
@@ -1232,10 +1245,12 @@ function renderTestTable(sites) {
       ? `<span class="badge badge-running">Running</span>`
       : `<span class="badge badge-stopped">Stopped</span>`;
     const created = s.createdAt ? new Date(s.createdAt).toLocaleDateString() : '—';
+    const version = s.appVersion ? `<span style="font-size:.75rem;color:var(--muted);font-family:monospace;">v${esc(s.appVersion)}</span>` : '—';
     return `<tr>
       <td class="cell-name">${esc(s.name)}</td>
       <td>${runBadge}</td>
       <td>${s.port ?? '—'}</td>
+      <td>${version}</td>
       <td>${created}</td>
       <td class="cell-actions">
         <button class="btn btn-ghost btn-sm" onclick="openPreview('/preview/${esc(s.name)}/','${esc(s.name)}')">Preview</button>
@@ -1801,6 +1816,9 @@ function onImageAnalysisDone(count, skipped) {
 // ── Init ───────────────────────────────────────────────────────────────────────
 refreshProduction();
 refreshTestSites();
+fetch('/api/version').then(r => r.json()).then(({ version }) => {
+  document.getElementById('app-footer').textContent = `poof.life v${version}`;
+}).catch(() => {});
 
 // ── Analytics ──────────────────────────────────────────────────────────────────
 

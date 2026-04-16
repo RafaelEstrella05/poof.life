@@ -30,10 +30,13 @@ CREATE TABLE IF NOT EXISTS sites (
                            CHECK (status IN ('local', 'published', 'deleted')),
   vercel_url   TEXT,
   published_at TIMESTAMPTZ,
+  app_version  TEXT,
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- Upgrade: add published_at to existing databases
 ALTER TABLE sites ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ;
+-- Upgrade: add app_version to existing databases
+ALTER TABLE sites ADD COLUMN IF NOT EXISTS app_version TEXT;
 CREATE INDEX IF NOT EXISTS sites_user_id_idx ON sites (user_id);
 
 -- ── Chat sessions ──────────────────────────────────────────────────────────────

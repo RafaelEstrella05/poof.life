@@ -18,6 +18,7 @@ import { requireAuth, requireAdmin, requireSiteOwner } from "./middleware/auth.j
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.join(__dirname, "..");
+const APP_VERSION = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf-8')).version;
 
 // Load .env from web/ first, then fall back to project root
 dotenvConfig({ path: path.join(__dirname, ".env") });
@@ -133,7 +134,7 @@ async function getDeploymentStatus(id) {
 async function loadRegistry() {
   try {
     const sites = await query(
-      `SELECT name, port, pid, created_at AS "createdAt", status, vercel_url AS "vercelUrl"
+      `SELECT name, port, pid, created_at AS "createdAt", status, vercel_url AS "vercelUrl", app_version AS "appVersion"
        FROM sites WHERE status != 'deleted' ORDER BY created_at`
     );
     return { sites };
@@ -145,10 +146,10 @@ async function loadRegistry() {
 
 async function saveRegistryEntry(userId, siteName, port, pid) {
   await query(
-    `INSERT INTO sites (user_id, name, port, pid, status)
-     VALUES ($1, $2, $3, $4, 'local')
+    `INSERT INTO sites (user_id, name, port, pid, status, app_version)
+     VALUES ($1, $2, $3, $4, 'local', $5)
      ON CONFLICT (name) DO UPDATE SET port = $3, pid = $4`,
-    [userId, siteName, port, pid ?? null]
+    [userId, siteName, port, pid ?? null, APP_VERSION]
   );
 }
 
@@ -2445,6 +2446,11 @@ app.get("/api/capabilities", requireAuth, (req, res) => {
   res.json({ claudeAvailable: !!anthropic });
 });
 
+// ── Version ────────────────────────────────────────────────────────────────────
+app.get("/api/version", (req, res) => {
+  res.json({ version: APP_VERSION });
+});
+
 // ── My sites (current user) ────────────────────────────────────────────────────
 app.get("/api/my-sites", requireAuth, async (req, res) => {
   try {
@@ -2607,6 +2613,32 @@ app.get("/api/analytics/users", requireAdmin, async (req, res) => {
       WHERE u.role = 'user'
       GROUP BY u.id, u.username, u.email
       ORDER BY total_cost_usd DESC
+    `);
+    res.json(rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get("/api/analytics/versions", requireAdmin, async (req, res) => {
+  try {
+    const rows = await query(`
+      SELECT
+        s.app_version,
+        COUNT(DISTINCT s.id)::INT                                           AS site_count,
+        COALESCE(SUM(ue.total_cost_usd), 0)::FLOAT                         AS total_cost_usd,
+        CASE WHEN COUNT(DISTINCT s.id) > 0
+             THEN (SUM(ue.total_cost_usd) / COUNT(DISTINCT s.id))::FLOAT
+             ELSE 0 END                                                     AS avg_cost_per_site,
+        COUNT(rf.id) FILTER (WHERE rf.vote = 'up')::INT                    AS thumbs_up,
+        COUNT(rf.id) FILTER (WHERE rf.vote = 'down')::INT                  AS thumbs_down,
+        COUNT(rf.id)::INT                                                   AS total_feedback,
+        MIN(s.created_at)                                                   AS first_site_at,
+        MAX(s.created_at)                                                   AS last_site_at
+      FROM sites s
+      LEFT JOIN chat_sessions cs  ON cs.site_id = s.id
+      LEFT JOIN usage_events ue   ON ue.chat_session_id = cs.id
+      LEFT JOIN revision_feedback rf ON rf.chat_session_id = cs.id
+      GROUP BY s.app_version
+      ORDER BY MIN(s.created_at) DESC
     `);
     res.json(rows);
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -2830,6 +2862,8 @@ wss.on("connection", (ws, req) => {
 
 async function applyMigrations() {
   await pool.query(`ALTER TABLE sites ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE sites ADD COLUMN IF NOT EXISTS app_version TEXT`);
+  await pool.query(`UPDATE sites SET app_version = $1 WHERE app_version IS NULL`, [APP_VERSION]);
   await pool.query(`ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS eu_build_step TEXT CHECK (eu_build_step IN ('brand_brief', 'copywriting', 'html'))`);
   await pool.query(`ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS eu_copy_doc JSONB`);
 
