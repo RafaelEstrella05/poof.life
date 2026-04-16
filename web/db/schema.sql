@@ -3,13 +3,22 @@
 
 -- ── Users ──────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS users (
-  id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-  email         TEXT        NOT NULL UNIQUE,
-  username      TEXT        NOT NULL UNIQUE,
-  password_hash TEXT        NOT NULL,
-  role          TEXT        NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  id                UUID          PRIMARY KEY DEFAULT gen_random_uuid(),
+  email             TEXT          NOT NULL UNIQUE,
+  username          TEXT          NOT NULL UNIQUE,
+  password_hash     TEXT          NOT NULL,
+  role              TEXT          NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+  tier              TEXT          NOT NULL DEFAULT 'starter' CHECK (tier IN ('starter', 'standard', 'premium')),
+  tier_purchased_at TIMESTAMPTZ,
+  tier_payment_ref  TEXT,
+  tier_amount_usd   NUMERIC(10,2),
+  created_at        TIMESTAMPTZ   NOT NULL DEFAULT now()
 );
+-- Upgrade: add tier columns to existing databases
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tier TEXT NOT NULL DEFAULT 'starter' CHECK (tier IN ('starter', 'standard', 'premium'));
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tier_purchased_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tier_payment_ref TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tier_amount_usd NUMERIC(10,2);
 
 -- ── Express session storage (managed by connect-pg-simple) ─────────────────────
 CREATE TABLE IF NOT EXISTS http_sessions (
@@ -95,6 +104,20 @@ CREATE TABLE IF NOT EXISTS session_snapshots (
   UNIQUE (chat_session_id, snapshot_index)
 );
 CREATE INDEX IF NOT EXISTS session_snapshots_session_idx ON session_snapshots (chat_session_id);
+
+-- ── Site subscriptions (monthly hosting per site) ─────────────────────────────
+CREATE TABLE IF NOT EXISTS site_subscriptions (
+  id            UUID          PRIMARY KEY DEFAULT gen_random_uuid(),
+  site_id       UUID          NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  user_id       UUID          NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  amount_usd    NUMERIC(10,2) NOT NULL,
+  payment_ref   TEXT          NOT NULL,
+  subscribed_at TIMESTAMPTZ   NOT NULL DEFAULT now(),
+  expires_at    TIMESTAMPTZ   NOT NULL,
+  is_test       BOOLEAN       NOT NULL DEFAULT true
+);
+CREATE INDEX IF NOT EXISTS site_subscriptions_site_id_idx ON site_subscriptions(site_id);
+CREATE INDEX IF NOT EXISTS site_subscriptions_user_id_idx ON site_subscriptions(user_id);
 
 -- ── Usage tracking (added via applyMigrations / migrate-usage.js) ──────────────
 -- See web/db/migrate-usage.js for the full DDL.

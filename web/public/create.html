@@ -381,6 +381,7 @@
   if (!user) { window.location.replace('/login?next=/create'); return; }
   const el = document.getElementById('user-display');
   if (el) el.textContent = user.username;
+  currentUserTier = user.tier || 'starter';
 
   // Load the user's site portfolio for the dashboard
   try {
@@ -402,6 +403,8 @@ async function logout() {
 }
 
 // ── State ───────────────────────────────────────────────────────────────────────
+let currentUserTier = 'starter';
+let currentPublishedSiteName = null;
 let ws = null;
 let phase = 'idle'; // idle | planning | analyzing | building | revision | revising
 let mySites = [];
@@ -516,6 +519,10 @@ function handleMessage(msg) {
       document.getElementById('publish-btn').onclick = () => window.open(msg.url, '_blank');
       document.getElementById('publish-btn').disabled = false;
       setPublishStatus(msg.url, msg.publishedAt);
+      if (msg.siteName) {
+        currentPublishedSiteName = msg.siteName;
+        showHostingPrompt(msg.siteName);
+      }
       break;
     case 'eu-more-options':
       appendMoreOptions(msg.questionId, msg.options, msg.multi, msg.questionType);
@@ -625,11 +632,18 @@ function renderMySites(data) {
 
     const card = document.createElement('div');
     card.className = 'site-card';
+    const isPublished = site.status === 'published' && !isOrphan;
+    const hostingBadge = isPublished
+      ? (site.hosting_active
+          ? `<span style="font-size:0.68rem;font-weight:600;padding:1px 7px;border-radius:99px;background:#dcfce7;color:#16a34a;">Hosting active</span>`
+          : `<span style="font-size:0.68rem;font-weight:600;padding:1px 7px;border-radius:99px;background:#f3f4f6;color:#6b7280;cursor:pointer;" onclick="showHostingPrompt('${escHtml(site.name)}')">Activate hosting</span>`)
+      : '';
     card.innerHTML = `
       <div class="site-card-info">
         <div class="site-card-title" title="${escHtml(cs?.event_hint || site.name || 'Untitled site')}">${escHtml(title)}</div>
         <div class="site-card-meta">
           <span class="site-status-badge ${escHtml(stateLabel)}">${escHtml(stateLabel)}</span>
+          ${hostingBadge}
           <span>${escHtml(date)}</span>
         </div>
       </div>
@@ -1664,7 +1678,134 @@ document.getElementById('chat-input').addEventListener('input', function() {
   this.style.height = 'auto';
   this.style.height = Math.min(this.scrollHeight, 120) + 'px';
 });
+
+// ── Hosting activation modal ──────────────────────────────────────────────────
+const HOSTING_COSTS = { starter: 7, standard: 9, premium: 12 };
+const TIER_LABELS_MAP = { starter: 'Starter', standard: 'Standard', premium: 'Premium' };
+
+function showHostingPrompt(siteName) {
+  currentPublishedSiteName = siteName;
+  const cost = HOSTING_COSTS[currentUserTier] || 7;
+  const tierLabel = TIER_LABELS_MAP[currentUserTier] || 'Starter';
+  document.getElementById('hosting-modal-cost').textContent = `$${cost}/month`;
+  document.getElementById('hosting-modal-cost2').textContent = `$${cost}/month`;
+  document.getElementById('hosting-modal-tier').textContent = tierLabel;
+  document.getElementById('hosting-modal-site').textContent = siteName;
+  document.getElementById('hosting-pay-btn').textContent = `Pay $${cost} & Activate`;
+  document.getElementById('hosting-card-number').value = '';
+  document.getElementById('hosting-card-expiry').value = '';
+  document.getElementById('hosting-card-cvv').value = '';
+  document.getElementById('hosting-error').textContent = '';
+  document.getElementById('hosting-modal').style.display = 'flex';
+}
+
+function closeHostingModal() {
+  document.getElementById('hosting-modal').style.display = 'none';
+}
+
+function formatHostingCard(el) {
+  let v = el.value.replace(/\D/g, '').slice(0, 16);
+  el.value = v.replace(/(.{4})/g, '$1 ').trim();
+}
+function formatHostingExpiry(el) {
+  let v = el.value.replace(/\D/g, '').slice(0, 4);
+  if (v.length >= 3) v = v.slice(0, 2) + '/' + v.slice(2);
+  el.value = v;
+}
+
+async function submitHostingPayment() {
+  const errEl = document.getElementById('hosting-error');
+  const btn = document.getElementById('hosting-pay-btn');
+  errEl.textContent = '';
+
+  const cardNum = document.getElementById('hosting-card-number').value.replace(/\s/g, '');
+  const expiry  = document.getElementById('hosting-card-expiry').value;
+  const cvv     = document.getElementById('hosting-card-cvv').value;
+
+  if (cardNum.length < 13) { errEl.textContent = 'Enter a valid card number'; return; }
+  if (!/^\d{2}\/\d{2}$/.test(expiry)) { errEl.textContent = 'Enter expiry as MM/YY'; return; }
+  if (cvv.length < 3) { errEl.textContent = 'Enter a valid CVV'; return; }
+
+  const cost = HOSTING_COSTS[currentUserTier] || 7;
+  const origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Processing…';
+
+  await new Promise(r => setTimeout(r, 800));
+
+  const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+  const paymentRef = `TEST-${Date.now()}-${rand}`;
+
+  try {
+    const res = await fetch(`/api/payment/hosting/${encodeURIComponent(currentPublishedSiteName)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paymentRef }),
+    });
+    const data = await res.json();
+    if (!res.ok) { errEl.textContent = data.error ?? 'Payment failed'; return; }
+
+    closeHostingModal();
+    // Refresh My Sites to update the badge
+    const sitesRes = await fetch('/api/my-sites');
+    if (sitesRes.ok) {
+      const siteData = await sitesRes.json();
+      mySites = siteData.sites;
+      renderMySites(siteData);
+    }
+  } catch {
+    errEl.textContent = 'Network error. Please try again.';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
+  }
+}
 </script>
+
+<!-- ── Hosting activation modal ── -->
+<div id="hosting-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:9999;flex-direction:column;align-items:center;justify-content:center;padding:1.5rem;overflow-y:auto;">
+  <div style="background:#fff;border-radius:14px;padding:2rem;width:100%;max-width:400px;position:relative;">
+    <button onclick="closeHostingModal()" style="position:absolute;top:1rem;right:1rem;background:none;border:none;font-size:1.25rem;cursor:pointer;color:#9ca3af;line-height:1;">×</button>
+    <div style="font-size:0.7rem;font-weight:700;letter-spacing:0.08em;color:#ef4444;background:#fef2f2;border:1px solid #fecaca;padding:3px 10px;border-radius:99px;display:inline-block;margin-bottom:1rem;">TEST PAYMENT — No real charge</div>
+    <div style="font-size:1.1rem;font-weight:700;margin-bottom:0.25rem;">Activate monthly hosting</div>
+    <p style="font-size:0.85rem;color:#6b7280;margin-bottom:1.25rem;">Keep <strong id="hosting-modal-site"></strong> online with the <strong id="hosting-modal-tier"></strong> plan at <strong id="hosting-modal-cost"></strong>.</p>
+
+    <div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:0.875rem 1rem;margin-bottom:1.25rem;font-size:0.85rem;">
+      <div style="display:flex;justify-content:space-between;"><span style="color:#6b7280;">Monthly hosting</span><strong id="hosting-modal-cost2"></strong></div>
+      <div style="display:flex;justify-content:space-between;margin-top:0.4rem;padding-top:0.4rem;border-top:1px solid #e5e7eb;"><span style="color:#6b7280;">Billed each month</span><span style="color:#6b7280;">Auto-renews after 30 days</span></div>
+    </div>
+
+    <div style="margin-bottom:0.875rem;">
+      <label style="font-size:0.78rem;color:#6b7280;display:block;margin-bottom:0.3rem;">Card number</label>
+      <input id="hosting-card-number" type="text" placeholder="1234 5678 9012 3456" maxlength="19"
+             oninput="formatHostingCard(this)"
+             style="width:100%;padding:0.6rem 0.8rem;border:1px solid #d1d5db;border-radius:7px;font-size:0.9rem;font-family:monospace;letter-spacing:0.08em;outline:none;" />
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;margin-bottom:1rem;">
+      <div>
+        <label style="font-size:0.78rem;color:#6b7280;display:block;margin-bottom:0.3rem;">Expiry (MM/YY)</label>
+        <input id="hosting-card-expiry" type="text" placeholder="12/28" maxlength="5"
+               oninput="formatHostingExpiry(this)"
+               style="width:100%;padding:0.6rem 0.8rem;border:1px solid #d1d5db;border-radius:7px;font-size:0.9rem;outline:none;" />
+      </div>
+      <div>
+        <label style="font-size:0.78rem;color:#6b7280;display:block;margin-bottom:0.3rem;">CVV</label>
+        <input id="hosting-card-cvv" type="text" placeholder="123" maxlength="4"
+               style="width:100%;padding:0.6rem 0.8rem;border:1px solid #d1d5db;border-radius:7px;font-size:0.9rem;outline:none;" />
+      </div>
+    </div>
+
+    <div id="hosting-error" style="color:#ef4444;font-size:0.8rem;min-height:1.2em;margin-bottom:0.5rem;text-align:center;"></div>
+    <button id="hosting-pay-btn" onclick="submitHostingPayment()"
+            style="width:100%;padding:0.75rem;background:#7c3aed;color:#fff;border:none;border-radius:8px;font-size:0.95rem;font-weight:600;cursor:pointer;">
+      Pay & Activate
+    </button>
+    <button onclick="closeHostingModal()"
+            style="width:100%;padding:0.6rem;margin-top:0.5rem;background:none;border:1px solid #e5e7eb;border-radius:8px;font-size:0.875rem;color:#6b7280;cursor:pointer;">
+      Skip for now
+    </button>
+  </div>
+</div>
 <div id="reconnect-banner"></div>
 <div id="version-badge"></div>
 <script>

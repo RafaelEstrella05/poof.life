@@ -22,6 +22,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.join(__dirname, "..");
 const APP_VERSION = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf-8')).version;
 
+// ── Subscription tiers ─────────────────────────────────────────────────────────
+const TIERS = {
+  starter:  { price: 59,  hosting: 7,  images: 8,    pages: 1, revisions: 1, customDomain: false },
+  standard: { price: 99,  hosting: 9,  images: 20,   pages: 3, revisions: 3, customDomain: true  },
+  premium:  { price: 149, hosting: 12, images: null,  pages: 6, revisions: 5, customDomain: true  },
+};
+
 // Load .env from web/ first, then fall back to project root
 dotenvConfig({ path: path.join(__dirname, ".env") });
 dotenvConfig({ path: path.join(ROOT_DIR, ".env") });
@@ -2340,7 +2347,7 @@ async function runEuPublish(session) {
         );
         publishedAt = updated?.published_at ?? null;
       }
-      session.send({ type: "eu-published", url, publishedAt });
+      session.send({ type: "eu-published", url, publishedAt, siteName: session.euSiteName ?? null });
       session.busy = false;
       return;
     }
@@ -2393,11 +2400,13 @@ app.use(express.static(path.join(__dirname, "public"), { index: false }));
 
 app.post("/api/auth/signup", async (req, res) => {
   try {
-    const { email, username, password } = req.body ?? {};
+    const { email, username, password, tier, paymentRef } = req.body ?? {};
     if (!email?.trim() || !username?.trim() || !password) {
       return res.status(400).json({ error: "email, username and password are required" });
     }
     if (password.length < 8) return res.status(400).json({ error: "Password must be at least 8 characters" });
+    const selectedTier = tier && TIERS[tier] ? tier : "starter";
+    if (!paymentRef?.trim()) return res.status(400).json({ error: "Payment reference is required" });
 
     const existing = await queryOne(
       `SELECT id FROM users WHERE email = $1 OR username = $2`,
@@ -2407,14 +2416,17 @@ app.post("/api/auth/signup", async (req, res) => {
 
     const hash = await bcrypt.hash(password, 12);
     const user = await queryOne(
-      `INSERT INTO users (email, username, password_hash, role) VALUES ($1, $2, $3, 'user') RETURNING id, email, username, role`,
-      [email.trim().toLowerCase(), username.trim(), hash]
+      `INSERT INTO users (email, username, password_hash, role, tier, tier_purchased_at, tier_payment_ref, tier_amount_usd)
+       VALUES ($1, $2, $3, 'user', $4, now(), $5, $6)
+       RETURNING id, email, username, role, tier`,
+      [email.trim().toLowerCase(), username.trim(), hash, selectedTier, paymentRef.trim(), TIERS[selectedTier].price]
     );
     req.session.userId = user.id;
     req.session.role = user.role;
+    req.session.tier = user.tier;
     req.session.save((err) => {
       if (err) return res.status(500).json({ error: "Session save failed" });
-      res.json({ ok: true, user: { id: user.id, email: user.email, username: user.username, role: user.role } });
+      res.json({ ok: true, user: { id: user.id, email: user.email, username: user.username, role: user.role, tier: user.tier } });
     });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -2425,7 +2437,7 @@ app.post("/api/auth/login", async (req, res) => {
     if (!email?.trim() || !password) return res.status(400).json({ error: "email and password are required" });
 
     const user = await queryOne(
-      `SELECT id, email, username, password_hash, role FROM users WHERE email = $1`,
+      `SELECT id, email, username, password_hash, role, tier FROM users WHERE email = $1`,
       [email.trim().toLowerCase()]
     );
     if (!user) return res.status(401).json({ error: "Invalid email or password" });
@@ -2435,9 +2447,10 @@ app.post("/api/auth/login", async (req, res) => {
 
     req.session.userId = user.id;
     req.session.role = user.role;
+    req.session.tier = user.tier;
     req.session.save((err) => {
       if (err) return res.status(500).json({ error: "Session save failed" });
-      res.json({ ok: true, user: { id: user.id, email: user.email, username: user.username, role: user.role } });
+      res.json({ ok: true, user: { id: user.id, email: user.email, username: user.username, role: user.role, tier: user.tier } });
     });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -2454,7 +2467,7 @@ app.get("/api/auth/me", async (req, res) => {
   if (!req.session?.userId) return res.status(401).json({ user: null });
   try {
     const user = await queryOne(
-      `SELECT id, email, username, role FROM users WHERE id = $1`,
+      `SELECT id, email, username, role, tier FROM users WHERE id = $1`,
       [req.session.userId]
     );
     if (!user) return res.status(401).json({ user: null });
@@ -2499,7 +2512,9 @@ app.get("/api/my-sites", requireAuth, async (req, res) => {
                 s.id, s.name, s.status, s.vercel_url, s.created_at,
                 cs.id        AS chat_session_id,
                 cs.event_hint,
-                cs.state     AS chat_state
+                cs.state     AS chat_state,
+                (SELECT expires_at FROM site_subscriptions
+                 WHERE site_id = s.id ORDER BY expires_at DESC LIMIT 1) AS hosting_expires_at
          FROM sites s
          LEFT JOIN chat_sessions cs ON cs.site_id = s.id AND cs.state IN ('revision', 'done')
          WHERE s.user_id = $1 AND s.status != 'deleted'
@@ -2513,7 +2528,8 @@ app.get("/api/my-sites", requireAuth, async (req, res) => {
                 cs.created_at,
                 cs.id        AS chat_session_id,
                 cs.event_hint,
-                cs.state     AS chat_state
+                cs.state     AS chat_state,
+                NULL::timestamptz AS hosting_expires_at
          FROM chat_sessions cs
          WHERE cs.user_id = $1
            AND cs.site_id IS NULL
@@ -2531,6 +2547,7 @@ app.get("/api/my-sites", requireAuth, async (req, res) => {
       status: r.status,
       vercel_url: r.vercel_url,
       created_at: r.created_at,
+      hosting_active: r.hosting_expires_at ? new Date(r.hosting_expires_at) > new Date() : false,
       chat_session: r.chat_session_id
         ? { id: r.chat_session_id, event_hint: r.event_hint, state: r.chat_state }
         : null,
@@ -2898,6 +2915,72 @@ app.get("/api/analytics/report.pdf", requireAdmin, async (req, res) => {
     console.error("[PDF] report generation failed:", e.message);
     if (!res.headersSent) res.status(500).json({ error: e.message });
   }
+});
+
+// ── Tiers (public) ────────────────────────────────────────────────────────────
+app.get("/api/tiers", (req, res) => res.json(TIERS));
+
+// ── Payment: monthly hosting subscription ─────────────────────────────────────
+app.post("/api/payment/hosting/:name", requireAuth, requireSiteOwner, async (req, res) => {
+  try {
+    const { paymentRef } = req.body ?? {};
+    if (!paymentRef?.trim()) return res.status(400).json({ error: "paymentRef is required" });
+
+    const user = await queryOne(`SELECT tier FROM users WHERE id = $1`, [req.session.userId]);
+    if (!user) return res.status(401).json({ error: "Unauthorized" });
+
+    const site = await queryOne(`SELECT id FROM sites WHERE name = $1 AND status != 'deleted'`, [req.params.name]);
+    if (!site) return res.status(404).json({ error: "Site not found" });
+
+    const tierConfig = TIERS[user.tier] ?? TIERS.starter;
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // +30 days
+
+    await query(
+      `INSERT INTO site_subscriptions (site_id, user_id, amount_usd, payment_ref, expires_at, is_test)
+       VALUES ($1, $2, $3, $4, $5, true)`,
+      [site.id, req.session.userId, tierConfig.hosting, paymentRef.trim(), expiresAt]
+    );
+
+    res.json({ ok: true, expires_at: expiresAt, amount_usd: tierConfig.hosting });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Admin: users table ─────────────────────────────────────────────────────────
+app.get("/api/admin/users", requireAdmin, async (req, res) => {
+  try {
+    const rows = await query(`
+      SELECT
+        u.id,
+        u.email,
+        u.username,
+        u.tier,
+        u.tier_purchased_at,
+        u.tier_amount_usd,
+        u.created_at,
+        COUNT(DISTINCT s.id) FILTER (
+          WHERE s.status != 'deleted'
+            AND ss_latest.expires_at IS NOT NULL
+            AND ss_latest.expires_at > now()
+        ) AS active_sites,
+        COUNT(DISTINCT s.id) FILTER (
+          WHERE s.status != 'deleted'
+            AND (ss_latest.expires_at IS NULL OR ss_latest.expires_at <= now())
+        ) AS inactive_sites
+      FROM users u
+      LEFT JOIN sites s ON s.user_id = u.id
+      LEFT JOIN LATERAL (
+        SELECT expires_at
+        FROM site_subscriptions
+        WHERE site_id = s.id
+        ORDER BY expires_at DESC
+        LIMIT 1
+      ) ss_latest ON true
+      WHERE u.role != 'admin'
+      GROUP BY u.id
+      ORDER BY u.created_at DESC
+    `);
+    res.json(rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // ── Test sites ─────────────────────────────────────────────────────────────────

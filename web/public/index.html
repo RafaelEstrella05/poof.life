@@ -751,6 +751,31 @@ footer {
   vertical-align: middle;
   margin-right: 4px;
 }
+
+/* ── Tier badges ── */
+.tier-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: .6875rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.tier-starter  { background: #f4f4f5; color: #71717a; }
+.tier-standard { background: #dbeafe; color: #1d4ed8; }
+.tier-premium  { background: #fef3c7; color: #92400e; }
+
+/* ── Hosting status dots ── */
+.hosting-count {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  font-size: .8125rem;
+}
+.dot-active   { width:7px;height:7px;border-radius:50%;background:#16a34a;flex-shrink:0; }
+.dot-inactive { width:7px;height:7px;border-radius:50%;background:#d1d5db;flex-shrink:0; }
 </style>
 </head>
 <body>
@@ -762,6 +787,7 @@ footer {
     <button id="nav-test" onclick="showView('test')">Test Sites</button>
     <button id="nav-generate" onclick="showView('generate')" class="active" style="color:#a78bfa">+ Generate</button>
     <button id="nav-analytics" onclick="showView('analytics')">Analytics</button>
+    <button id="nav-users" onclick="showView('users')">Users</button>
   </nav>
   <div style="display:flex;align-items:center;gap:0.75rem;margin-left:auto;padding-left:1rem;">
     <span id="admin-user-display" style="font-size:0.8rem;color:#a1a1aa;"></span>
@@ -1037,6 +1063,35 @@ footer {
         </div>
       </div>
     </div>
+  </div><!-- /view-analytics -->
+
+  <!-- ── Users view ── -->
+  <div id="view-users" class="view">
+    <div class="section-header">
+      <div class="section-title">Users</div>
+      <button class="btn btn-ghost" onclick="refreshUsers()">↻ Refresh</button>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Username</th>
+              <th>Email</th>
+              <th>Plan</th>
+              <th>Plan purchased</th>
+              <th>Amount paid</th>
+              <th>Signed up</th>
+              <th>Active hosting</th>
+              <th>Inactive hosting</th>
+            </tr>
+          </thead>
+          <tbody id="users-tbody">
+            <tr><td colspan="8" class="empty">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
   </div>
 
 </main>
@@ -1126,6 +1181,7 @@ function showView(name) {
   if (name === 'production') refreshProduction();
   if (name === 'test') refreshTestSites();
   if (name === 'analytics') refreshAnalytics();
+  if (name === 'users') refreshUsers();
 }
 
 // Auto-activate correct nav on load
@@ -2083,6 +2139,44 @@ function renderAnalyticsUsers(rows) {
        <td>${r.last_activity ? new Date(r.last_activity).toLocaleDateString() : '—'}</td>
      </tr>`
   ).join('');
+}
+
+// ── Users admin view ───────────────────────────────────────────────────────────
+async function refreshUsers() {
+  const tbody = document.getElementById('users-tbody');
+  tbody.innerHTML = '<tr><td colspan="8" class="empty">Loading…</td></tr>';
+  try {
+    const rows = await fetch('/api/admin/users').then(r => r.json());
+    if (!Array.isArray(rows) || rows.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="8" class="empty">No users yet.</td></tr>';
+      return;
+    }
+    const TIER_LABELS = { starter: 'Starter', standard: 'Standard', premium: 'Premium' };
+    tbody.innerHTML = rows.map(u => {
+      const tierKey = u.tier || 'starter';
+      const tierLabel = TIER_LABELS[tierKey] || tierKey;
+      const tierBadge = `<span class="tier-badge tier-${tierKey}">${tierLabel}</span>`;
+      const purchasedAt = u.tier_purchased_at
+        ? new Date(u.tier_purchased_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+        : '—';
+      const signedUp = new Date(u.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+      const amountPaid = u.tier_amount_usd != null ? `$${Number(u.tier_amount_usd).toFixed(2)}` : '—';
+      const activeSites = Number(u.active_sites || 0);
+      const inactiveSites = Number(u.inactive_sites || 0);
+      return `<tr>
+        <td class="cell-name">${esc(u.username)}</td>
+        <td style="color:var(--muted);font-size:.8125rem;">${esc(u.email)}</td>
+        <td>${tierBadge}</td>
+        <td style="font-size:.8125rem;color:var(--muted);">${purchasedAt}</td>
+        <td style="font-size:.8125rem;">${amountPaid}</td>
+        <td style="font-size:.8125rem;color:var(--muted);">${signedUp}</td>
+        <td><span class="hosting-count"><span class="dot-active"></span>${activeSites} site${activeSites !== 1 ? 's' : ''}</span></td>
+        <td><span class="hosting-count"><span class="dot-inactive"></span>${inactiveSites} site${inactiveSites !== 1 ? 's' : ''}</span></td>
+      </tr>`;
+    }).join('');
+  } catch (e) {
+    tbody.innerHTML = `<tr><td colspan="8" class="empty">Error: ${esc(e.message)}</td></tr>`;
+  }
 }
 
 </script>
