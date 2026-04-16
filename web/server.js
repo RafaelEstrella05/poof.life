@@ -11,6 +11,8 @@ import { createHash } from "crypto";
 import heicConvert from "heic-convert";
 import Anthropic from "@anthropic-ai/sdk";
 import session from "express-session";
+import { callLLM, initProviders } from "./llm/index.js";
+import { computeCosts } from "./llm/pricing.js";
 import connectPgSimple from "connect-pg-simple";
 import bcrypt from "bcryptjs";
 import { pool, query, queryOne } from "./db/pool.js";
@@ -37,6 +39,11 @@ const TEST_SITES_DIR = process.env.TEST_SITES_DIR ?? path.join(ROOT_DIR, "test-s
 const PORT = process.env.PORT ?? 4000;
 
 const anthropic = ANTHROPIC_API_KEY ? new Anthropic({ apiKey: ANTHROPIC_API_KEY }) : null;
+
+initProviders({
+  anthropicKey: ANTHROPIC_API_KEY,
+  deepseekKey: process.env.DEEPSEEK_API_KEY ?? null,
+});
 
 // ── Vercel helpers ─────────────────────────────────────────────────────────────
 
@@ -498,20 +505,17 @@ async function analyzeImageWithClaude(base64Image, mimeType) {
 
 // ── Usage tracking ────────────────────────────────────────────────────────────
 
-const INPUT_COST_PER_TOKEN  = 3.00  / 1_000_000; // $3.00/1M input tokens (Sonnet 4.6)
-const OUTPUT_COST_PER_TOKEN = 15.00 / 1_000_000; // $15.00/1M output tokens
-
-async function trackUsage(chatSessionId, userId, eventType, usage, model, metadata = null) {
+async function trackUsage(chatSessionId, userId, eventType, usage, model, metadata = null, provider = null) {
   try {
     const inp = usage?.input_tokens  ?? 0;
     const out = usage?.output_tokens ?? 0;
-    const inCost  = inp * INPUT_COST_PER_TOKEN;
-    const outCost = out * OUTPUT_COST_PER_TOKEN;
+    const { inCost, outCost, totalCost, provider: detectedProvider } = computeCosts(model, inp, out);
+    const resolvedProvider = provider ?? detectedProvider;
     const row = await queryOne(
       `INSERT INTO usage_events
          (chat_session_id, user_id, model, event_type,
-          input_tokens, output_tokens, input_cost_usd, output_cost_usd, total_cost_usd, metadata)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)
+          input_tokens, output_tokens, input_cost_usd, output_cost_usd, total_cost_usd, metadata, provider)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11)
        RETURNING id`,
       [
         chatSessionId ?? null,
@@ -522,8 +526,9 @@ async function trackUsage(chatSessionId, userId, eventType, usage, model, metada
         out,
         inCost.toFixed(8),
         outCost.toFixed(8),
-        (inCost + outCost).toFixed(8),
+        totalCost.toFixed(8),
         metadata ? JSON.stringify(metadata) : null,
+        resolvedProvider,
       ]
     );
     return row?.id ?? null;
@@ -653,6 +658,7 @@ class Session {
     this.euEventHint = null;
     this.euBuildStep = null;  // 'brand_brief' | 'copywriting' | 'html' | null
     this.euCopyDoc   = null;  // persisted copywriting JSON
+    this.euSelectedSections = null; // sections chosen in questionnaire
     ws.on("close", () => {
       this.aborted = true;
       if (this.chatSessionId) this._persistState().catch(() => {});
@@ -892,7 +898,7 @@ Rules:
 - "pull_quotes": 2-3 short, memorable quotes (can be from key people or evocative statements). Not placeholders.
 - "cta_label": engaging button text for the primary call-to-action (e.g. "Claim Your Spot", "Reserve My Seat", "Get Tickets").
 - "nav_links": 4-6 navigation links pointing to section anchors (e.g. [{"label":"Story","anchor":"#story"},{"label":"Gallery","anchor":"#gallery"}]).
-- "sections": 5-7 sections. Each "body" must be 3-5 full sentences — no single-sentence sections. "image_hint" describes what kind of photo would pair well with this section (e.g. "wide group shot", "close-up detail", "action moment").
+- "sections": 4-5 sections. Each "body" must be 2-3 punchy, vivid sentences — no filler. "image_hint" describes what kind of photo would pair well with this section (e.g. "wide group shot", "close-up detail", "action moment").
 - "footer_note": a warm closing line that reflects the event's spirit.`;
   let contentDoc;
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -1032,7 +1038,7 @@ REVIEW CHECKLIST — fix every item that fails:
 □ Animation initial state: Do animated elements have opacity: 0 set in CSS BEFORE JS adds the "visible" class? If .animate-in elements start visible, the animation is broken — fix it.
 □ Color variety: Do sections have varied backgrounds? NOT every other section the same "accent" color — fix monotonous alternating patterns.
 □ Layout variety: Are there at least 3 sections with 2-column side-by-side layouts (text + image)?
-□ Section depth: Does each section body have at least 3 sentences? No stub sections.
+□ Section depth: Does each section body have at least 2 sentences? No single-sentence stubs.
 □ Gallery: ${hasImages && galleryImages.length > 0 ? `Do images [${galleryImages.map((img) => "images/" + img.filename).join(", ")}] appear in a dark-background masonry grid?` : "Is there a visually rich accent section?"}
 □ Placeholders: Zero instances of [Insert Date], [TBD], lorem ipsum, or generic placeholder text. Use "Date TBA" if date is unknown.
 □ Image alt text: Every <img> has a descriptive alt attribute (not empty, not filename).
@@ -1330,7 +1336,7 @@ Rules:
 - "pull_quotes": 3 short, memorable statements (can be attributed to key people or written as event poetry). Make them quotable.
 - "cta_label": irresistible button text (e.g. "Save My Spot", "I'm In", "Reserve My Seat").
 - "nav_links": 5-6 section navigation links.
-- "sections": 6-8 sections. Each "body" is 4-6 full sentences. "image_hint" describes the ideal photo type for this section.
+- "sections": 4-5 sections. Each "body" is 2-3 punchy, vivid sentences — no filler. "image_hint" describes the ideal photo type for this section.
 - "og_title" and "og_description": optimized for social sharing (Twitter/Facebook preview).
 - "footer_note": a single warm, memorable closing line — something the host would say at the end of the night.`;
 
@@ -1579,15 +1585,15 @@ async function processEuPhotos(session, files) {
     let imgUsage = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const { text: raw, usage } = await analyzeImageWithClaude(img.data, img.mimeType);
-        imgUsage = usage;
+        const { text: raw, usage, model: vModel, provider: vProvider } = await callLLM('vision', null, null, null, 1024, { imageContent: { base64: img.data, mimeType: img.mimeType } });
+        imgUsage = { usage, model: vModel, provider: vProvider };
         try { analysis = safeParseJSON(raw); } catch { /* retry */ }
         if (analysis) break;
       } catch (e) {
         if (attempt === 2) console.error(`[EU] Vision error for ${img.filename}: ${e.message}`);
       }
     }
-    if (imgUsage) trackUsage(session.chatSessionId, session.userId, 'image_analysis', imgUsage, CLAUDE_MODEL, { filename: img.filename }).catch(() => {});
+    if (imgUsage) trackUsage(session.chatSessionId, session.userId, 'image_analysis', imgUsage.usage, imgUsage.model, { filename: img.filename }, imgUsage.provider).catch(() => {});
     const finalAnalysis = analysis ?? { recommended_placement: "gallery", mood: "celebratory", dominant_colors: [], design_notes: "" };
     session.euImageAnalyses.push({
       filename: img.filename, data: img.data, mimeType: img.mimeType,
@@ -1658,15 +1664,14 @@ SECTIONS question guidance — tailor checkbox options to the event type. Exampl
 Always include ~6 relevant options + other=true.`;
 
 async function suggestMoreOptions(session, questionId, questionLabel, questionType, multi, existingValues) {
-  if (!anthropic) return;
   const typeHint = questionType === 'mood-board'
     ? 'vibe/atmosphere mood options with emoji'
     : multi ? 'multi-select checkbox options' : 'single-select radio options';
   const system = `You generate additional question options for an event website questionnaire. Return ONLY a valid JSON array with no prose or markdown. Each element: {"value":"snake_case","label":"Display Label","emoji":"optional_emoji"}.`;
   const prompt = `Generate 4 more ${typeHint} for the question: "${questionLabel}"\nAlready shown values (do NOT repeat): ${existingValues.join(', ') || 'none'}\nMake options concrete, evocative, and varied. No duplicates.`;
   try {
-    const { text: raw, usage } = await callClaudeMessages(CLAUDE_MODEL, system, [{ role: "user", content: prompt }], null, 512);
-    trackUsage(session.chatSessionId, session.userId, 'suggest_more_options', usage, CLAUDE_MODEL).catch(() => {});
+    const { text: raw, usage, model, provider } = await callLLM('suggest', system, null, null, 512, { messages: [{ role: "user", content: prompt }] });
+    trackUsage(session.chatSessionId, session.userId, 'suggest_more_options', usage, model, null, provider).catch(() => {});
     const options = safeParseJSON(raw);
     if (!Array.isArray(options)) throw new Error("Expected array");
     session.send({ type: 'eu-more-options', questionId, options, multi, questionType });
@@ -1870,7 +1875,7 @@ async function loadOrCreateChatSession(session, specificId = null) {
 }
 
 async function runEuConversation(session, eventHint, genId = 0, startFromIndex = 0, resumedQuestion = null) {
-  if (!anthropic) { session.euError("Claude API is not available."); return; }
+  if (!anthropic && !process.env.DEEPSEEK_API_KEY) { session.euError("No LLM API key configured."); return; }
   if (session.aborted || session.euGenId !== genId) return;
 
   if (startFromIndex === 0) {
@@ -1882,6 +1887,7 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
     session.euBrandBrief = null;
     session.euSiteName = null;
     session.euSiteId = null;
+    session.euSelectedSections = null;
 
     // Reset DB state for a fresh conversation
     if (session.chatSessionId) {
@@ -1917,8 +1923,7 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
         role: m.role,
         content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
       }));
-      const { text: raw, usage: convUsage } = await callClaudeMessages(CLAUDE_MODEL, EU_CONVERSATION_SYSTEM, apiHistory, null, 2048);
-      trackUsage(session.chatSessionId, session.userId, 'conversation_turn', convUsage, CLAUDE_MODEL, { question_index: q }).catch(() => {});
+      const { text: raw, usage: convUsage, model: convModel, provider: convProvider } = await callLLM('conversation', EU_CONVERSATION_SYSTEM, null, null, 2048, { messages: apiHistory });
       if (session.euGenId !== genId) return; // Check after async call in case of restart
       session.euHistory.push({ role: "assistant", content: raw });
 
@@ -1928,6 +1933,13 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
         session.euError("Something went wrong parsing AI response. Please refresh and try again.");
         return;
       }
+
+      trackUsage(session.chatSessionId, session.userId, 'conversation_turn', convUsage, convModel, {
+        question_index: q,
+        question_id: parsed.question?.id ?? null,
+        question_label: parsed.question?.label ?? (parsed.done ? '__done__' : null),
+        question_type: parsed.question?.type ?? null,
+      }, convProvider).catch(() => {});
 
       // Persist assistant message with structured question data
       await saveChatMessage(session.chatSessionId, "assistant", raw, parsed.done ? null : parsed.question);
@@ -1947,6 +1959,13 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
     const answer = await session.waitForEuAnswer();
     if (session.euGenId !== genId || answer === null) return;
 
+    // Capture sections selection for build-time enforcement
+    if (parsed.question.type === 'checkbox' && /section/i.test(parsed.question.label)) {
+      session.euSelectedSections = Array.isArray(answer)
+        ? answer.filter(Boolean)
+        : String(answer).split(',').map(s => s.trim()).filter(Boolean);
+    }
+
     const answerText = Array.isArray(answer) ? answer.join(", ") : String(answer);
     const userMsg = `Answer to "${parsed.question.label}": ${answerText}${parsed.context_so_far ? `\n\n[Summary so far: ${parsed.context_so_far}]` : ""}`;
     session.euHistory.push({ role: "user", content: userMsg });
@@ -1962,10 +1981,26 @@ async function runEuConversation(session, eventHint, genId = 0, startFromIndex =
   await session._persistState();
 }
 
+function extractSectionsFromHistory(euHistory) {
+  for (const msg of euHistory) {
+    if (msg.role !== 'user') continue;
+    const content = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content);
+    const match = content.match(/^Answer to "([^"]*section[^"]*)": ([^\n]+)/i);
+    if (match) return match[2].split(', ').map(s => s.trim()).filter(Boolean);
+  }
+  return null;
+}
+
 async function runEuBuild(session, genId, resumeFromStep = null) {
-  if (!anthropic) { session.euError("Claude API not available."); return; }
+  if (!anthropic && !process.env.DEEPSEEK_API_KEY) { session.euError("No LLM API key configured."); return; }
   if (session.aborted || !session.euContext) { session.euError("No event context collected."); return; }
   if (genId !== undefined && session.euGenId !== genId) return; // stale build
+
+  // Recover selected sections from history if not already set (e.g. after reconnect)
+  if (!session.euSelectedSections) {
+    session.euSelectedSections = extractSectionsFromHistory(session.euHistory);
+  }
+  const selectedSections = session.euSelectedSections;
 
   const imageAnalyses = session.euImageAnalyses;
   const imageContextBlock = imageAnalyses.length > 0
@@ -2010,8 +2045,8 @@ Rules: date_display must be a real string — use "Date TBA" if unknown, NEVER l
 
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const { text: brandRaw, usage: brandUsage } = await callClaude(CLAUDE_MODEL, brandSystem, fullContext, null);
-        trackUsage(session.chatSessionId, session.userId, 'build_brand_brief', brandUsage, CLAUDE_MODEL).catch(() => {});
+        const { text: brandRaw, usage: brandUsage, model: brandModel, provider: brandProvider } = await callLLM('brand_brief', brandSystem, fullContext, null);
+        trackUsage(session.chatSessionId, session.userId, 'build_brand_brief', brandUsage, brandModel, null, brandProvider).catch(() => {});
         eventBrief = safeParseJSON(brandRaw);
         if (eventBrief) break;
       } catch { if (attempt === 2) throw new Error("Failed to create brand brief"); }
@@ -2031,6 +2066,9 @@ Rules: date_display must be a real string — use "Date TBA" if unknown, NEVER l
     contentDoc = session.euCopyDoc;
     console.log(`[build] Skipping copywriting (already completed)`);
   } else {
+    const sectionRule = selectedSections?.length
+      ? `sections = exactly these ${selectedSections.length} in this order: ${selectedSections.join(', ')}. Do NOT add, remove, or rename sections. Each body: 2–3 punchy, vivid sentences. No padding.`
+      : `sections = 4–5. Each body: 2–3 punchy, vivid sentences. No padding.`;
     const copySystem = `You are an award-winning event copywriter. Output ONLY valid JSON — no markdown, no explanation.
 {
   "page_title": "", "meta_description": "", "og_title": "", "og_description": "",
@@ -2040,16 +2078,16 @@ Rules: date_display must be a real string — use "Date TBA" if unknown, NEVER l
   "sections": [{ "heading": "", "body": "", "image_hint": "" }],
   "schedule_intro": "", "footer_note": ""
 }
-Rules: story_paragraphs = exactly 3 paragraphs of 4–6 sentences each. pull_quotes = 3 short memorable statements. sections = 6–8, each body 4–6 sentences. footer_note = single warm closing line.`;
+Rules: story_paragraphs = exactly 3 paragraphs of 3–4 sentences each. pull_quotes = 3 short memorable statements. ${sectionRule} footer_note = single warm closing line.`;
 
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const { text: copyRaw, usage: copyUsage } = await callClaude(
-          CLAUDE_MODEL, copySystem,
+        const { text: copyRaw, usage: copyUsage, model: copyModel, provider: copyProvider } = await callLLM(
+          'copywriting', copySystem,
           `Brand brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContext:\n${fullContext}`,
           null
         );
-        trackUsage(session.chatSessionId, session.userId, 'build_copywriting', copyUsage, CLAUDE_MODEL).catch(() => {});
+        trackUsage(session.chatSessionId, session.userId, 'build_copywriting', copyUsage, copyModel, null, copyProvider).catch(() => {});
         contentDoc = safeParseJSON(copyRaw);
         if (contentDoc) break;
       } catch { if (attempt === 2) throw new Error("Failed to write copy"); }
@@ -2102,7 +2140,8 @@ Content: hero_headline (huge display font), hero_subheading, CTA button (cta_lab
 Animated text entrance, bouncing scroll indicator.
 
 ═══ SECTIONS ═══
-Build all sections from content.sections. Vary: backgrounds, layouts (2-col, 3-col, full-width), SVG dividers.
+Build EXACTLY ${contentDoc.sections?.length ?? 'all'} sections from content.sections — no additions, no omissions.
+Vary: backgrounds, layouts (2-col, 3-col, full-width), SVG dividers.
 Pull quotes from content.pull_quotes as full-width breaks. Schedule section from eventBrief.schedule.
 ${hasImages && galleryImages.length > 0 ? `Gallery: dark bg, masonry grid, images: ${galleryImages.map((i) => "images/" + i.filename).join(", ")}` : "Add a visual accent section with palette colors."}
 
@@ -2131,12 +2170,12 @@ overflow-x: hidden on html and body. All images: width:100%; object-fit:cover.
 ZERO placeholder text — use "Date TBA" if date unknown, never "[Insert Date]".
 Alt text on every <img>.${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}`;
 
-    const { text: rawHtml, usage: htmlUsage } = await callClaude(
-      CLAUDE_MODEL, htmlSystem,
+    const { text: rawHtml, usage: htmlUsage, model: htmlModel, provider: htmlProvider } = await callLLM(
+      'html', htmlSystem,
       `Brand brief:\n${JSON.stringify(eventBrief, null, 2)}\n\nContent:\n${JSON.stringify(contentDoc, null, 2)}`,
-      null, 48000, true
+      null, 48000, { extended: true }
     );
-    trackUsage(session.chatSessionId, session.userId, 'build_html_generation', htmlUsage, CLAUDE_MODEL).catch(() => {});
+    trackUsage(session.chatSessionId, session.userId, 'build_html_generation', htmlUsage, htmlModel, null, htmlProvider).catch(() => {});
     if (session.aborted) return;
     if (genId !== undefined && session.euGenId !== genId) return;
 
@@ -2204,14 +2243,14 @@ Rules:
 - IDs in the patch must exactly match IDs in the HTML.
 - Keep replacements complete and valid HTML — don't truncate.`;
 
-  const { text: patches, usage: revUsage } = await callClaude(
-    CLAUDE_MODEL, revisionSystem,
+  const { text: patches, usage: revUsage, model: revModel, provider: revProvider } = await callLLM(
+    'revision', revisionSystem,
     `Revision request: "${request}"\n\nCurrent HTML:\n${session.euRawHtml}`,
     null, 32000
   );
   const usageEventId = await trackUsage(
-    session.chatSessionId, session.userId, 'revision', revUsage, CLAUDE_MODEL,
-    { revision_request: request.slice(0, 500) }
+    session.chatSessionId, session.userId, 'revision', revUsage, revModel,
+    { revision_request: request.slice(0, 500) }, revProvider
   );
   if (session.aborted) return;
 
@@ -2570,7 +2609,18 @@ app.get("/api/analytics/summary", requireAdmin, async (req, res) => {
         ORDER BY pg_total_relation_size(c.oid) DESC
       `),
     ]);
-    res.json({ totals: totalsRow, byType, daily, feedback: feedbackRow, storageStats });
+    const byProvider = await query(`
+      SELECT provider,
+        SUM(input_tokens)::INT     AS input_tokens,
+        SUM(output_tokens)::INT    AS output_tokens,
+        SUM(total_cost_usd)::FLOAT AS cost_usd,
+        COUNT(*)::INT              AS call_count
+      FROM usage_events
+      WHERE provider IS NOT NULL
+      GROUP BY provider
+      ORDER BY cost_usd DESC
+    `);
+    res.json({ totals: totalsRow, byType, byProvider, daily, feedback: feedbackRow, storageStats });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -2642,6 +2692,172 @@ app.get("/api/analytics/versions", requireAdmin, async (req, res) => {
     `);
     res.json(rows);
   } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get("/api/analytics/by-version-stage", requireAdmin, async (req, res) => {
+  try {
+    const rows = await query(`
+      SELECT
+        s.app_version,
+        ue.event_type,
+        ue.provider,
+        SUM(ue.total_cost_usd)::FLOAT  AS cost_usd,
+        SUM(ue.input_tokens)::INT      AS input_tokens,
+        SUM(ue.output_tokens)::INT     AS output_tokens,
+        COUNT(*)::INT                  AS call_count
+      FROM usage_events ue
+      JOIN chat_sessions cs ON cs.id = ue.chat_session_id
+      JOIN sites s          ON s.id  = cs.site_id
+      WHERE s.app_version IS NOT NULL
+      GROUP BY s.app_version, ue.event_type, ue.provider
+      ORDER BY s.app_version DESC, cost_usd DESC
+    `);
+    res.json(rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get("/api/analytics/report.pdf", requireAdmin, async (req, res) => {
+  try {
+    const PDFDocument = (await import("pdfkit")).default;
+
+    // Gather all data in parallel
+    const [totalsRow, byType, byProvider, versionStage, feedbackRow, siteCount] = await Promise.all([
+      queryOne(`
+        SELECT
+          COALESCE(SUM(input_tokens), 0)::BIGINT  AS total_input_tokens,
+          COALESCE(SUM(output_tokens), 0)::BIGINT AS total_output_tokens,
+          COALESCE(SUM(total_cost_usd), 0)::FLOAT AS total_cost_usd,
+          COUNT(*)::INT                            AS total_events
+        FROM usage_events
+      `),
+      query(`
+        SELECT event_type,
+          SUM(input_tokens)::INT    AS input_tokens,
+          SUM(output_tokens)::INT   AS output_tokens,
+          SUM(total_cost_usd)::FLOAT AS cost_usd,
+          COUNT(*)::INT             AS call_count
+        FROM usage_events
+        GROUP BY event_type ORDER BY cost_usd DESC
+      `),
+      query(`
+        SELECT provider,
+          SUM(input_tokens)::INT    AS input_tokens,
+          SUM(output_tokens)::INT   AS output_tokens,
+          SUM(total_cost_usd)::FLOAT AS cost_usd,
+          COUNT(*)::INT             AS call_count
+        FROM usage_events WHERE provider IS NOT NULL
+        GROUP BY provider ORDER BY cost_usd DESC
+      `),
+      query(`
+        SELECT s.app_version, ue.event_type, ue.provider,
+          SUM(ue.total_cost_usd)::FLOAT AS cost_usd,
+          SUM(ue.input_tokens)::INT     AS input_tokens,
+          SUM(ue.output_tokens)::INT    AS output_tokens,
+          COUNT(*)::INT                 AS call_count
+        FROM usage_events ue
+        JOIN chat_sessions cs ON cs.id = ue.chat_session_id
+        JOIN sites s ON s.id = cs.site_id
+        WHERE s.app_version IS NOT NULL
+        GROUP BY s.app_version, ue.event_type, ue.provider
+        ORDER BY s.app_version DESC, cost_usd DESC
+      `),
+      queryOne(`SELECT COUNT(*) FILTER (WHERE vote='up')::INT AS thumbs_up, COUNT(*) FILTER (WHERE vote='down')::INT AS thumbs_down FROM revision_feedback`),
+      queryOne(`SELECT COUNT(*)::INT AS count FROM sites WHERE status != 'deleted'`),
+    ]);
+
+    const totalCost = totalsRow?.total_cost_usd ?? 0;
+    const siteTotal = siteCount?.count ?? 0;
+    const avgCostPerSite = siteTotal > 0 ? totalCost / siteTotal : 0;
+    const dateStr = new Date().toISOString().slice(0, 10);
+
+    const doc = new PDFDocument({ margin: 50, size: "A4" });
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="poof-report-${dateStr}.pdf"`);
+    doc.pipe(res);
+
+    const BLUE = "#1a6cf6";
+    const DARK = "#1a1a2e";
+    const GRAY = "#666666";
+    const LINE = "#e0e0e0";
+    const W = 495; // usable width
+
+    function fmt$(n) { return `$${(n ?? 0).toFixed(4)}`; }
+    function fmtN(n) { return (n ?? 0).toLocaleString(); }
+
+    function sectionHeader(title) {
+      doc.moveDown(0.8)
+        .fillColor(BLUE).fontSize(13).font("Helvetica-Bold").text(title)
+        .moveTo(50, doc.y).lineTo(545, doc.y).strokeColor(BLUE).lineWidth(1).stroke()
+        .moveDown(0.4);
+    }
+
+    function tableRow(cols, widths, isHeader = false) {
+      const y = doc.y;
+      if (isHeader) doc.fillColor(DARK).font("Helvetica-Bold").fontSize(8);
+      else doc.fillColor(DARK).font("Helvetica").fontSize(8);
+      let x = 50;
+      cols.forEach((col, i) => {
+        doc.text(String(col ?? ""), x + 4, y + 4, { width: widths[i] - 8, lineBreak: false });
+        x += widths[i];
+      });
+      doc.moveTo(50, y + 18).lineTo(545, y + 18).strokeColor(LINE).lineWidth(0.5).stroke();
+      doc.y = y + 20;
+    }
+
+    // ── Header ──
+    doc.fillColor(BLUE).fontSize(22).font("Helvetica-Bold").text("poof.life Usage Report", 50, 50);
+    doc.fillColor(GRAY).fontSize(10).font("Helvetica").text(`Generated ${dateStr} · App v${APP_VERSION}`, 50, 80);
+    doc.moveDown(1.5);
+
+    // ── Overall Summary ──
+    sectionHeader("Overall Summary");
+    tableRow(["Metric", "Value"], [300, 195], true);
+    tableRow(["Total API Cost", fmt$(totalCost)], [300, 195]);
+    tableRow(["Total Input Tokens", fmtN(totalsRow?.total_input_tokens)], [300, 195]);
+    tableRow(["Total Output Tokens", fmtN(totalsRow?.total_output_tokens)], [300, 195]);
+    tableRow(["Total API Calls", fmtN(totalsRow?.total_events)], [300, 195]);
+    tableRow(["Total Sites", fmtN(siteTotal)], [300, 195]);
+    tableRow(["Avg Cost per Site", fmt$(avgCostPerSite)], [300, 195]);
+    tableRow(["Revision Thumbs Up / Down", `${feedbackRow?.thumbs_up ?? 0} / ${feedbackRow?.thumbs_down ?? 0}`], [300, 195]);
+
+    // ── Cost by Provider ──
+    sectionHeader("Cost by Provider");
+    tableRow(["Provider", "Input Tokens", "Output Tokens", "Cost USD", "Calls"], [100, 100, 110, 100, 85], true);
+    for (const r of byProvider) {
+      tableRow([r.provider ?? "unknown", fmtN(r.input_tokens), fmtN(r.output_tokens), fmt$(r.cost_usd), fmtN(r.call_count)], [100, 100, 110, 100, 85]);
+    }
+
+    // ── Cost by Stage ──
+    sectionHeader("Cost by Stage");
+    const pct = (n) => totalCost > 0 ? `${((n / totalCost) * 100).toFixed(1)}%` : "—";
+    tableRow(["Stage", "Input Tokens", "Output Tokens", "Cost USD", "% Total", "Calls"], [130, 85, 95, 85, 55, 45], true);
+    for (const r of byType) {
+      tableRow([r.event_type, fmtN(r.input_tokens), fmtN(r.output_tokens), fmt$(r.cost_usd), pct(r.cost_usd), fmtN(r.call_count)], [130, 85, 95, 85, 55, 45]);
+    }
+
+    // ── Version × Stage Matrix ──
+    sectionHeader("Version × Stage Breakdown");
+    const versions = [...new Set(versionStage.map(r => r.app_version))];
+    for (const ver of versions) {
+      doc.fillColor(DARK).font("Helvetica-Bold").fontSize(9).text(`Version ${ver}`, 50, doc.y + 4);
+      doc.y += 18;
+      tableRow(["Stage", "Provider", "Input Tokens", "Output Tokens", "Cost USD", "Calls"], [120, 80, 85, 95, 80, 35], true);
+      for (const r of versionStage.filter(row => row.app_version === ver)) {
+        tableRow([r.event_type, r.provider ?? "—", fmtN(r.input_tokens), fmtN(r.output_tokens), fmt$(r.cost_usd), fmtN(r.call_count)], [120, 80, 85, 95, 80, 35]);
+      }
+      doc.moveDown(0.5);
+    }
+
+    // ── Footer ──
+    doc.moveDown(1);
+    doc.fillColor(GRAY).fontSize(8).font("Helvetica")
+      .text(`poof.life admin dashboard · v${APP_VERSION} · ${dateStr}`, 50, doc.y, { align: "center", width: W });
+
+    doc.end();
+  } catch (e) {
+    console.error("[PDF] report generation failed:", e.message);
+    if (!res.headersSent) res.status(500).json({ error: e.message });
+  }
 });
 
 // ── Test sites ─────────────────────────────────────────────────────────────────
@@ -2866,6 +3082,9 @@ async function applyMigrations() {
   await pool.query(`UPDATE sites SET app_version = $1 WHERE app_version IS NULL`, [APP_VERSION]);
   await pool.query(`ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS eu_build_step TEXT CHECK (eu_build_step IN ('brand_brief', 'copywriting', 'html'))`);
   await pool.query(`ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS eu_copy_doc JSONB`);
+  await pool.query(`ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS provider TEXT`);
+  await pool.query(`UPDATE usage_events SET provider = 'anthropic' WHERE provider IS NULL`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS usage_events_provider_idx ON usage_events (provider)`);
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS usage_events (
