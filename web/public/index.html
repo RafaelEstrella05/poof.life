@@ -956,6 +956,21 @@ footer {
       <button class="btn btn-ghost" onclick="refreshAnalytics()">↻ Refresh</button>
     </div>
 
+    <!-- Date range filter -->
+    <div style="display:flex;align-items:center;gap:.625rem;flex-wrap:wrap;margin-bottom:1.5rem;background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:.75rem 1.25rem;box-shadow:var(--shadow);">
+      <span style="font-size:.8125rem;font-weight:600;color:var(--text);white-space:nowrap;">Date Range</span>
+      <input type="date" id="analytics-from" class="form-control" style="width:auto;padding:.3rem .6rem;font-size:.8125rem;">
+      <span style="color:var(--muted);font-size:.875rem;">–</span>
+      <input type="date" id="analytics-to" class="form-control" style="width:auto;padding:.3rem .6rem;font-size:.8125rem;">
+      <button class="btn btn-primary btn-sm" onclick="applyDateFilter()">Apply</button>
+      <div style="display:flex;gap:.25rem;margin-left:.25rem;">
+        <button class="btn btn-ghost btn-sm" onclick="setDatePreset(7)">7d</button>
+        <button class="btn btn-ghost btn-sm" onclick="setDatePreset(30)">30d</button>
+        <button class="btn btn-ghost btn-sm" onclick="setDatePreset(90)">90d</button>
+        <button class="btn btn-ghost btn-sm" onclick="setDatePreset(0)">All time</button>
+      </div>
+    </div>
+
     <!-- Stat cards -->
     <div id="analytics-stat-cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:1rem;margin-bottom:1.5rem;"></div>
 
@@ -966,16 +981,20 @@ footer {
         <div class="card-body" style="position:relative;height:260px;"><canvas id="chart-cost-by-type"></canvas></div>
       </div>
       <div class="card">
-        <div class="card-header"><div class="card-title">Daily Cost — last 30 days</div></div>
+        <div class="card-header"><div class="card-title" id="daily-cost-chart-title">Daily Cost — last 30 days</div></div>
         <div class="card-body" style="position:relative;height:260px;"><canvas id="chart-daily-cost"></canvas></div>
       </div>
     </div>
 
-    <!-- Row 2: tokens bar + feedback bar -->
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin-bottom:1.5rem;">
+    <!-- Row 2: tokens bar + cost bar + feedback bar -->
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:1rem;margin-bottom:1.5rem;">
       <div class="card">
         <div class="card-header"><div class="card-title">Tokens by Stage</div></div>
         <div class="card-body" style="position:relative;height:260px;"><canvas id="chart-tokens-by-type"></canvas></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><div class="card-title">Cost by Stage</div></div>
+        <div class="card-body" style="position:relative;height:260px;"><canvas id="chart-cost-by-stage"></canvas></div>
       </div>
       <div class="card">
         <div class="card-header"><div class="card-title">Revision Feedback</div></div>
@@ -1822,10 +1841,11 @@ fetch('/api/version').then(r => r.json()).then(({ version }) => {
 
 // ── Analytics ──────────────────────────────────────────────────────────────────
 
-let chartCostByType = null;
-let chartDailyCost  = null;
-let chartTokens     = null;
-let chartFeedback   = null;
+let chartCostByType  = null;
+let chartDailyCost   = null;
+let chartTokens      = null;
+let chartCostByStage = null;
+let chartFeedback    = null;
 
 const EVENT_TYPE_LABELS = {
   conversation_turn:     'Conversation Q&A',
@@ -1846,14 +1866,43 @@ function fmtBytes(b) {
   return (b / (1024 ** 3)).toFixed(2) + ' GB';
 }
 
+function analyticsDateParams() {
+  const from = document.getElementById('analytics-from')?.value || '';
+  const to   = document.getElementById('analytics-to')?.value   || '';
+  return from && to ? `?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}` : '';
+}
+
+function setDatePreset(days) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const toStr = today.toISOString().slice(0, 10);
+  if (days > 0) {
+    const from = new Date(today);
+    from.setDate(from.getDate() - days + 1);
+    document.getElementById('analytics-from').value = from.toISOString().slice(0, 10);
+    document.getElementById('analytics-to').value = toStr;
+  } else {
+    document.getElementById('analytics-from').value = '';
+    document.getElementById('analytics-to').value = '';
+  }
+  refreshAnalytics();
+}
+
+function applyDateFilter() {
+  refreshAnalytics();
+}
+
 async function refreshAnalytics() {
   try {
+    const params = analyticsDateParams();
     const [summary, storage, users] = await Promise.all([
-      fetch('/api/analytics/summary').then(r => r.json()),
+      fetch(`/api/analytics/summary${params}`).then(r => r.json()),
       fetch('/api/analytics/storage').then(r => r.json()),
-      fetch('/api/analytics/users').then(r => r.json()),
+      fetch(`/api/analytics/users${params}`).then(r => r.json()),
     ]);
-    renderAnalyticsSummary(summary);
+    const from = document.getElementById('analytics-from')?.value || '';
+    const to   = document.getElementById('analytics-to')?.value   || '';
+    renderAnalyticsSummary(summary, from, to);
     renderAnalyticsStorage(storage);
     renderAnalyticsUsers(users);
   } catch (e) {
@@ -1861,8 +1910,16 @@ async function refreshAnalytics() {
   }
 }
 
-function renderAnalyticsSummary(data) {
+function renderAnalyticsSummary(data, from, to) {
   const { totals, byType, daily, feedback, storageStats } = data;
+
+  // Update daily chart title to reflect the active range
+  const dailyTitleEl = document.getElementById('daily-cost-chart-title');
+  if (dailyTitleEl) {
+    dailyTitleEl.textContent = from && to
+      ? `Daily Cost — ${from} to ${to}`
+      : 'Daily Cost — last 30 days';
+  }
 
   // Stat cards
   const cards = document.getElementById('analytics-stat-cards');
@@ -1948,7 +2005,28 @@ function renderAnalyticsSummary(data) {
     },
   });
 
-  // Chart 4: Revision feedback — horizontal bar
+  // Chart 4: Cost by stage — Horizontal grouped bar
+  if (chartCostByStage) { chartCostByStage.destroy(); chartCostByStage = null; }
+  chartCostByStage = new Chart(document.getElementById('chart-cost-by-stage'), {
+    type: 'bar',
+    data: {
+      labels: typeLabels,
+      datasets: [
+        { label: 'Input',  data: (byType ?? []).map(r => Number(r.input_cost_usd)),  backgroundColor: '#a78bfa' },
+        { label: 'Output', data: (byType ?? []).map(r => Number(r.output_cost_usd)), backgroundColor: '#34d399' },
+      ],
+    },
+    options: {
+      indexAxis: 'y',
+      plugins: { legend: { position: 'bottom', labels: { font: { size: 11 }, boxWidth: 12 } } },
+      scales: {
+        x: { ticks: { font: { size: 10 }, callback: v => '$' + Number(v).toFixed(4) } },
+        y: { ticks: { font: { size: 10 } } },
+      },
+    },
+  });
+
+  // Chart 5: Revision feedback — horizontal bar
   if (chartFeedback) { chartFeedback.destroy(); chartFeedback = null; }
   chartFeedback = new Chart(document.getElementById('chart-feedback'), {
     type: 'bar',

@@ -2561,6 +2561,20 @@ app.post("/api/feedback/revision", requireAuth, async (req, res) => {
 // ── Analytics ──────────────────────────────────────────────────────────────────
 app.get("/api/analytics/summary", requireAdmin, async (req, res) => {
   try {
+    const from = req.query.from?.trim() || null;
+    const to   = req.query.to?.trim()   || null;
+    const hasRange = !!(from && to);
+    const rp = hasRange ? [from, to] : [];
+
+    const ueWhere    = hasRange ? `WHERE created_at >= $1::date AND created_at < ($2::date + INTERVAL '1 day')` : '';
+    const rfWhere    = hasRange ? `WHERE created_at >= $1::date AND created_at < ($2::date + INTERVAL '1 day')` : '';
+    const dailyWhere = hasRange ? `WHERE DATE(created_at) >= $1 AND DATE(created_at) <= $2`
+                                : `WHERE created_at >= now() - INTERVAL '30 days'`;
+    const dailyParams = hasRange ? [from, to] : [];
+    const byProviderWhere = hasRange
+      ? `WHERE provider IS NOT NULL AND created_at >= $1::date AND created_at < ($2::date + INTERVAL '1 day')`
+      : `WHERE provider IS NOT NULL`;
+
     const [totalsRow, byType, daily, feedbackRow, storageStats] = await Promise.all([
       queryOne(`
         SELECT
@@ -2569,17 +2583,21 @@ app.get("/api/analytics/summary", requireAdmin, async (req, res) => {
           COALESCE(SUM(total_cost_usd), 0)::FLOAT  AS total_cost_usd,
           COUNT(*)::INT                             AS total_events
         FROM usage_events
-      `),
+        ${ueWhere}
+      `, rp),
       query(`
         SELECT event_type,
-          SUM(input_tokens)::INT    AS input_tokens,
-          SUM(output_tokens)::INT   AS output_tokens,
-          SUM(total_cost_usd)::FLOAT AS cost_usd,
-          COUNT(*)::INT             AS call_count
+          SUM(input_tokens)::INT      AS input_tokens,
+          SUM(output_tokens)::INT     AS output_tokens,
+          SUM(input_cost_usd)::FLOAT  AS input_cost_usd,
+          SUM(output_cost_usd)::FLOAT AS output_cost_usd,
+          SUM(total_cost_usd)::FLOAT  AS cost_usd,
+          COUNT(*)::INT               AS call_count
         FROM usage_events
+        ${ueWhere}
         GROUP BY event_type
         ORDER BY cost_usd DESC
-      `),
+      `, rp),
       query(`
         SELECT DATE(created_at) AS day,
           SUM(total_cost_usd)::FLOAT  AS cost_usd,
@@ -2587,17 +2605,18 @@ app.get("/api/analytics/summary", requireAdmin, async (req, res) => {
           SUM(output_tokens)::INT     AS output_tokens,
           COUNT(*)::INT               AS call_count
         FROM usage_events
-        WHERE created_at >= now() - INTERVAL '30 days'
+        ${dailyWhere}
         GROUP BY day
         ORDER BY day ASC
-      `),
+      `, dailyParams),
       queryOne(`
         SELECT
           COUNT(*) FILTER (WHERE vote = 'up')::INT   AS thumbs_up,
           COUNT(*) FILTER (WHERE vote = 'down')::INT AS thumbs_down,
           COUNT(*)::INT                               AS total
         FROM revision_feedback
-      `),
+        ${rfWhere}
+      `, rp),
       query(`
         SELECT relname AS table_name,
           pg_size_pretty(pg_total_relation_size(c.oid)) AS size_pretty,
@@ -2616,10 +2635,10 @@ app.get("/api/analytics/summary", requireAdmin, async (req, res) => {
         SUM(total_cost_usd)::FLOAT AS cost_usd,
         COUNT(*)::INT              AS call_count
       FROM usage_events
-      WHERE provider IS NOT NULL
+      ${byProviderWhere}
       GROUP BY provider
       ORDER BY cost_usd DESC
-    `);
+    `, rp);
     res.json({ totals: totalsRow, byType, byProvider, daily, feedback: feedbackRow, storageStats });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -2651,6 +2670,13 @@ app.get("/api/analytics/storage", requireAdmin, (req, res) => {
 
 app.get("/api/analytics/users", requireAdmin, async (req, res) => {
   try {
+    const from = req.query.from?.trim() || null;
+    const to   = req.query.to?.trim()   || null;
+    const hasRange = !!(from && to);
+    const rp = hasRange ? [from, to] : [];
+    const joinDateCond = hasRange
+      ? `AND ue.created_at >= $1::date AND ue.created_at < ($2::date + INTERVAL '1 day')`
+      : '';
     const rows = await query(`
       SELECT u.id, u.username, u.email,
         COALESCE(SUM(ue.total_cost_usd), 0)::FLOAT AS total_cost_usd,
@@ -2659,17 +2685,24 @@ app.get("/api/analytics/users", requireAdmin, async (req, res) => {
         COUNT(ue.id)::INT                           AS event_count,
         MAX(ue.created_at)                          AS last_activity
       FROM users u
-      LEFT JOIN usage_events ue ON ue.user_id = u.id
+      LEFT JOIN usage_events ue ON ue.user_id = u.id ${joinDateCond}
       WHERE u.role = 'user'
       GROUP BY u.id, u.username, u.email
       ORDER BY total_cost_usd DESC
-    `);
+    `, rp);
     res.json(rows);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get("/api/analytics/versions", requireAdmin, async (req, res) => {
   try {
+    const from = req.query.from?.trim() || null;
+    const to   = req.query.to?.trim()   || null;
+    const hasRange = !!(from && to);
+    const rp = hasRange ? [from, to] : [];
+    const ueDateCond = hasRange
+      ? `AND ue.created_at >= $1::date AND ue.created_at < ($2::date + INTERVAL '1 day')`
+      : '';
     const rows = await query(`
       SELECT
         s.app_version,
@@ -2685,17 +2718,24 @@ app.get("/api/analytics/versions", requireAdmin, async (req, res) => {
         MAX(s.created_at)                                                   AS last_site_at
       FROM sites s
       LEFT JOIN chat_sessions cs  ON cs.site_id = s.id
-      LEFT JOIN usage_events ue   ON ue.chat_session_id = cs.id
+      LEFT JOIN usage_events ue   ON ue.chat_session_id = cs.id ${ueDateCond}
       LEFT JOIN revision_feedback rf ON rf.chat_session_id = cs.id
       GROUP BY s.app_version
       ORDER BY MIN(s.created_at) DESC
-    `);
+    `, rp);
     res.json(rows);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get("/api/analytics/by-version-stage", requireAdmin, async (req, res) => {
   try {
+    const from = req.query.from?.trim() || null;
+    const to   = req.query.to?.trim()   || null;
+    const hasRange = !!(from && to);
+    const rp = hasRange ? [from, to] : [];
+    const extraCond = hasRange
+      ? `AND ue.created_at >= $1::date AND ue.created_at < ($2::date + INTERVAL '1 day')`
+      : '';
     const rows = await query(`
       SELECT
         s.app_version,
@@ -2708,10 +2748,10 @@ app.get("/api/analytics/by-version-stage", requireAdmin, async (req, res) => {
       FROM usage_events ue
       JOIN chat_sessions cs ON cs.id = ue.chat_session_id
       JOIN sites s          ON s.id  = cs.site_id
-      WHERE s.app_version IS NOT NULL
+      WHERE s.app_version IS NOT NULL ${extraCond}
       GROUP BY s.app_version, ue.event_type, ue.provider
       ORDER BY s.app_version DESC, cost_usd DESC
-    `);
+    `, rp);
     res.json(rows);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
