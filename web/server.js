@@ -47,6 +47,9 @@ const PORT = process.env.PORT ?? 4000;
 
 const anthropic = ANTHROPIC_API_KEY ? new Anthropic({ apiKey: ANTHROPIC_API_KEY }) : null;
 
+// Keeps active build sessions alive across WS disconnects so builds finish in the background
+const activeSessions = new Map(); // userId → Session
+
 initProviders({
   anthropicKey: ANTHROPIC_API_KEY,
   deepseekKey: process.env.DEEPSEEK_API_KEY ?? null,
@@ -651,6 +654,8 @@ class Session {
     this._resolve = null;
     this._euResolve = null;
     this.aborted = false;
+    this.cancelled = false; // explicit user cancel — build checks this, not aborted
+    this.eventBuffer = []; // events queued while client is disconnected
     this.busy = false;
     // EU state
     this.euHistory = [];
@@ -668,6 +673,7 @@ class Session {
     this.euSelectedSections = null; // sections chosen in questionnaire
     ws.on("close", () => {
       this.aborted = true;
+      this.ws = null; // mark as disconnected so send() buffers events
       if (this.chatSessionId) this._persistState().catch(() => {});
       if (this._resolve) { this._resolve(null); this._resolve = null; }
       if (this._euResolve) { this._euResolve(null); this._euResolve = null; }
@@ -709,7 +715,12 @@ class Session {
   }
 
   send(data) {
-    if (this.ws.readyState === 1) this.ws.send(JSON.stringify(data));
+    if (this.ws && this.ws.readyState === 1) {
+      this.ws.send(JSON.stringify(data));
+    } else {
+      this.eventBuffer.push(data);
+      if (this.eventBuffer.length > 500) this.eventBuffer.shift();
+    }
   }
   log(text)          { this.send({ type: "log", text }); }
   stream(text)       { this.send({ type: "stream", text }); }
@@ -2000,8 +2011,9 @@ function extractSectionsFromHistory(euHistory) {
 
 async function runEuBuild(session, genId, resumeFromStep = null) {
   if (!anthropic && !process.env.DEEPSEEK_API_KEY) { session.euError("No LLM API key configured."); return; }
-  if (session.aborted || !session.euContext) { session.euError("No event context collected."); return; }
+  if (session.cancelled || !session.euContext) { session.euError("No event context collected."); return; }
   if (genId !== undefined && session.euGenId !== genId) return; // stale build
+  activeSessions.set(session.userId, session); // keep session alive across disconnects
 
   // Recover selected sections from history if not already set (e.g. after reconnect)
   if (!session.euSelectedSections) {
@@ -2058,7 +2070,7 @@ Rules: date_display must be a real string — use "Date TBA" if unknown, NEVER l
         if (eventBrief) break;
       } catch { if (attempt === 2) throw new Error("Failed to create brand brief"); }
     }
-    if (session.aborted) return;
+    if (session.cancelled) return;
     if (genId !== undefined && session.euGenId !== genId) return;
     session.euBrandBrief = eventBrief;
     session.euBuildStep = 'brand_brief';
@@ -2099,7 +2111,7 @@ Rules: story_paragraphs = exactly 3 paragraphs of 3–4 sentences each. pull_quo
         if (contentDoc) break;
       } catch { if (attempt === 2) throw new Error("Failed to write copy"); }
     }
-    if (session.aborted) return;
+    if (session.cancelled) return;
     if (genId !== undefined && session.euGenId !== genId) return;
     session.euCopyDoc   = contentDoc;
     session.euBuildStep = 'copywriting';
@@ -2183,7 +2195,7 @@ Alt text on every <img>.${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}
       null, 48000, { extended: true }
     );
     trackUsage(session.chatSessionId, session.userId, 'build_html_generation', htmlUsage, htmlModel, null, htmlProvider).catch(() => {});
-    if (session.aborted) return;
+    if (session.cancelled) return;
     if (genId !== undefined && session.euGenId !== genId) return;
 
     html = rawHtml.trim();
@@ -2225,6 +2237,7 @@ Alt text on every <img>.${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}
   await new Promise((r) => setTimeout(r, 600));
 
   session.euBuilding("Almost there...");
+  activeSessions.delete(session.userId); // build done — no longer need background session
   session.euPreviewReady(`/preview/${siteName}/`);
 }
 
@@ -3071,13 +3084,26 @@ wss.on("connection", (ws, req) => {
   const userId = req.session.userId;
   const userRole = req.session.role;
   console.log("[WS] client connected, userId:", userId);
-  const session = new Session(ws, userId, userRole);
 
-  // Tell client what providers are available
-  session.send({ type: "capabilities", claudeAvailable: !!anthropic });
-
-  // Load or create the user's persistent chat session
-  loadOrCreateChatSession(session).catch((e) => console.error("[WS] loadOrCreateChatSession error:", e));
+  let session;
+  const existingSession = activeSessions.get(userId);
+  if (existingSession) {
+    // Build is running in background — reattach to the same session
+    existingSession.ws = ws;
+    existingSession.aborted = false;
+    session = existingSession;
+    console.log("[WS] Reattached to active build session for user", userId);
+    // Flush buffered events so client catches up on missed progress
+    for (const evt of session.eventBuffer) ws.send(JSON.stringify(evt));
+    session.eventBuffer = [];
+    session.send({ type: "capabilities", claudeAvailable: !!anthropic });
+  } else {
+    session = new Session(ws, userId, userRole);
+    // Tell client what providers are available
+    session.send({ type: "capabilities", claudeAvailable: !!anthropic });
+    // Load or create the user's persistent chat session
+    loadOrCreateChatSession(session).catch((e) => console.error("[WS] loadOrCreateChatSession error:", e));
+  }
 
   ws.on("message", (raw) => {
     let msg;
