@@ -268,6 +268,10 @@
 <!-- Landing screen -->
 <div id="landing">
   <button id="landing-back-btn" onclick="hideLanding()">← Back to editor</button>
+  <div style="position:absolute;top:1rem;right:1rem;display:flex;align-items:center;gap:0.5rem;">
+    <span id="landing-user-email" style="font-size:0.8rem;color:var(--text-muted);"></span>
+    <button onclick="logout()" style="font-size:0.8rem;color:var(--text-muted);background:none;border:1.5px solid var(--border);border-radius:8px;padding:0.35rem 0.75rem;cursor:pointer;font-family:inherit;">Log out</button>
+  </div>
   <div class="landing-logo">poof.life ✦</div>
   <p class="landing-sub">Tell us about your event and we'll build a beautiful website in minutes.</p>
   <div class="landing-input-wrap">
@@ -381,6 +385,8 @@
   if (!user) { window.location.replace('/login?next=/create'); return; }
   const el = document.getElementById('user-display');
   if (el) el.textContent = user.username;
+  const landingEmail = document.getElementById('landing-user-email');
+  if (landingEmail) landingEmail.textContent = user.email;
   currentUserTier = user.tier || 'starter';
 
   // Load the user's site portfolio for the dashboard
