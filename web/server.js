@@ -35,6 +35,8 @@ dotenvConfig({ path: path.join(ROOT_DIR, ".env") });
 
 const VERCEL_TOKEN = process.env.VERCEL_TOKEN;
 const VERCEL_TEAM_ID = process.env.VERCEL_TEAM_ID ?? null;
+const BREVO_API_KEY = process.env.BREVO_API_KEY ?? null;
+const BREVO_SENDER_EMAIL = process.env.BREVO_SENDER_EMAIL ?? "noreply@poof.life";
 const API_BASE = "https://api.vercel.com";
 const POLL_INTERVAL_MS = 2000;
 const OLLAMA_BASE = process.env.OLLAMA_BASE ?? "http://localhost:11434";
@@ -641,6 +643,39 @@ async function normalizeImage(img) {
   );
   const newFilename = img.filename.replace(/\.(heic|heif)$/i, ".jpg");
   return { ...img, filename: newFilename, data: jpegBuffer.toString("base64"), mimeType: "image/jpeg" };
+}
+
+// ── Email notifications ────────────────────────────────────────────────────────
+
+async function sendBuildNotificationEmail(userId, siteUrl, siteName) {
+  if (!BREVO_API_KEY) return;
+  try {
+    const user = await queryOne("SELECT email FROM users WHERE id = $1", [userId]);
+    if (!user?.email) return;
+    await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": BREVO_API_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sender: { name: "poof.life", email: BREVO_SENDER_EMAIL },
+        to: [{ email: user.email }],
+        subject: `Your website "${siteName}" is live!`,
+        htmlContent: `
+          <div style="font-family:sans-serif;max-width:520px;margin:0 auto;padding:2rem;">
+            <h2 style="color:#5b21b6;margin-bottom:1rem;">Your site is live! 🎉</h2>
+            <p>Great news — <strong>${siteName}</strong> has finished building and is now live on the web.</p>
+            <p style="margin:1.5rem 0;">
+              <a href="${siteUrl}" style="background:#7c3aed;color:#fff;padding:0.75rem 1.5rem;border-radius:8px;text-decoration:none;font-weight:600;">
+                Visit your site
+              </a>
+            </p>
+            <p style="color:#6b7280;font-size:0.875rem;">You can also find it any time in your poof.life dashboard.</p>
+          </div>
+        `,
+      }),
+    });
+  } catch (err) {
+    console.error("[brevo] Failed to send build notification:", err.message);
+  }
 }
 
 // ── Session (WebSocket state machine) ─────────────────────────────────────────
@@ -2362,6 +2397,7 @@ async function runEuPublish(session) {
       }
       session.send({ type: "eu-published", url, publishedAt, siteName: session.euSiteName ?? null });
       session.busy = false;
+      if (session.userId) sendBuildNotificationEmail(session.userId, url, session.euSiteName ?? "your site");
       return;
     }
     if (info.readyState === "ERROR" || info.readyState === "CANCELED") {
@@ -2993,6 +3029,30 @@ app.get("/api/admin/users", requireAdmin, async (req, res) => {
       ORDER BY u.created_at DESC
     `);
     res.json(rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/api/admin/test-email", requireAdmin, async (req, res) => {
+  const { to } = req.body ?? {};
+  if (!to) return res.status(400).json({ error: "to is required" });
+  if (!BREVO_API_KEY) return res.status(503).json({ error: "BREVO_API_KEY is not configured" });
+  try {
+    const r = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": BREVO_API_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sender: { name: "poof.life", email: BREVO_SENDER_EMAIL },
+        to: [{ email: to }],
+        subject: "poof.life — email test",
+        htmlContent: `<div style="font-family:sans-serif;padding:2rem;max-width:480px;margin:0 auto;">
+          <h2 style="color:#5b21b6;">Email test</h2>
+          <p>If you're reading this, Brevo is configured correctly on poof.life.</p>
+        </div>`,
+      }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) return res.status(r.status).json({ error: body.message ?? "Brevo error" });
+    res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

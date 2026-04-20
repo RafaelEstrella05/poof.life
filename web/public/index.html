@@ -788,6 +788,7 @@ footer {
     <button id="nav-generate" onclick="showView('generate')" class="active" style="color:#a78bfa">+ Generate</button>
     <button id="nav-analytics" onclick="showView('analytics')">Analytics</button>
     <button id="nav-users" onclick="showView('users')">Users</button>
+    <button id="nav-tools" onclick="showView('tools')">Tools</button>
   </nav>
   <div style="display:flex;align-items:center;gap:0.75rem;margin-left:auto;padding-left:1rem;">
     <span id="admin-user-display" style="font-size:0.8rem;color:#a1a1aa;"></span>
@@ -1090,6 +1091,26 @@ footer {
             <tr><td colspan="8" class="empty">Loading…</td></tr>
           </tbody>
         </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Tools view ── -->
+  <div id="view-tools" class="view">
+    <div class="section-header">
+      <div class="section-title">Tools</div>
+    </div>
+
+    <!-- Email test -->
+    <div class="card" style="max-width:520px;">
+      <div class="card-header"><div class="card-title">Email (Brevo)</div></div>
+      <div style="padding:1rem 1.25rem;display:flex;flex-direction:column;gap:0.75rem;">
+        <div style="display:flex;gap:0.5rem;">
+          <input id="test-email-to" type="email" placeholder="Recipient email" value=""
+            style="flex:1;padding:0.45rem 0.75rem;border:1px solid var(--border);border-radius:6px;font-size:0.875rem;font-family:inherit;outline:none;">
+          <button class="btn btn-primary btn-sm" onclick="sendTestEmail()">Send test</button>
+        </div>
+        <div id="test-email-result" style="font-size:0.8125rem;display:none;padding:0.5rem 0.75rem;border-radius:6px;"></div>
       </div>
     </div>
   </div>
@@ -2177,6 +2198,38 @@ async function refreshUsers() {
   } catch (e) {
     tbody.innerHTML = `<tr><td colspan="8" class="empty">Error: ${esc(e.message)}</td></tr>`;
   }
+}
+
+// ── Tools ──────────────────────────────────────────────────────────────────────
+async function sendTestEmail() {
+  const input = document.getElementById('test-email-to');
+  const result = document.getElementById('test-email-result');
+  const to = input.value.trim();
+  if (!to) { input.focus(); return; }
+
+  result.style.display = 'none';
+  try {
+    const res = await fetch('/api/admin/test-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      result.textContent = `Sent to ${to}`;
+      result.style.background = 'var(--success-bg)';
+      result.style.color = 'var(--success)';
+    } else {
+      result.textContent = data.error ?? 'Unknown error';
+      result.style.background = 'var(--error-bg)';
+      result.style.color = 'var(--error)';
+    }
+  } catch (e) {
+    result.textContent = e.message;
+    result.style.background = 'var(--error-bg)';
+    result.style.color = 'var(--error)';
+  }
+  result.style.display = 'block';
 }
 
 </script>
