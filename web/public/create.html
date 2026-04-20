@@ -340,6 +340,13 @@
     </div>
   </header>
 
+  <!-- Subscription paused banner (editor view) -->
+  <div id="app-paused-banner" style="display:none;background:#fef2f2;border-bottom:1.5px solid #fecaca;padding:0.6rem 1.25rem;text-align:center;font-size:0.82rem;">
+    <span style="font-weight:600;color:#991b1b;">Subscription paused —</span>
+    <span style="color:#7f1d1d;"> AI features are disabled.</span>
+    <button onclick="showResumeModal()" style="margin-left:0.75rem;background:#dc2626;color:#fff;border:none;border-radius:6px;padding:0.25rem 0.85rem;font-size:0.8rem;font-weight:600;cursor:pointer;font-family:inherit;">Resubscribe</button>
+  </div>
+
   <div id="main">
     <!-- Chat panel -->
     <div id="chat-panel">
@@ -1768,6 +1775,8 @@ function renderSubscriptionPanel(sub) {
   panel.style.display = 'block';
   const isPaused = sub.subscription_status === 'paused';
   if (banner) banner.style.display = isPaused ? '' : 'none';
+  const appBanner = document.getElementById('app-paused-banner');
+  if (appBanner) appBanner.style.display = isPaused ? '' : 'none';
 
   // Tier label
   const el = document.getElementById('sub-tier-label');
@@ -1959,8 +1968,24 @@ function showMsmDowngrade() {
   const container = document.getElementById('msm-downgrade-tiers');
   if (!container || !currentSubData) return;
   container.innerHTML = '';
+  const isResubscribe = currentSubData.subscription_status === 'cancelled';
   const myOrder = TIER_ORDER[currentSubData.tier] ?? 0;
   const noticeEl = document.getElementById('msm-downgrade-notice');
+  const titleEl = document.getElementById('msm-downgrade-title');
+  const paymentEl = document.getElementById('msm-downgrade-payment');
+  const submitBtn = document.getElementById('msm-downgrade-submit');
+
+  if (titleEl) titleEl.textContent = isResubscribe ? 'Choose a Plan' : 'Downgrade Plan';
+  if (paymentEl) paymentEl.style.display = isResubscribe ? '' : 'none';
+  if (submitBtn) {
+    submitBtn.textContent = isResubscribe ? 'Pay & Resubscribe' : 'Schedule Downgrade';
+    submitBtn.style.background = isResubscribe ? '#7c3aed' : '#6b7280';
+  }
+  if (isResubscribe) {
+    ['msm-downgrade-card','msm-downgrade-expiry','msm-downgrade-cvv'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  }
+  if (noticeEl) noticeEl.textContent = '';
+
   for (const [key, label] of [['starter','Starter — $59/mo'],['standard','Standard — $99/mo']]) {
     if ((TIER_ORDER[key] ?? 0) >= myOrder) continue;
     const btn = document.createElement('button');
@@ -1972,9 +1997,13 @@ function showMsmDowngrade() {
       btn.style.borderColor = 'var(--brand)';
       btn.style.background = '#faf5ff';
       msmSelectedDowngradeTier = key;
-      if (noticeEl && currentSubData.tier_expires_at) {
-        const d = new Date(currentSubData.tier_expires_at).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
-        noticeEl.textContent = `Your current plan stays active until ${d}. The downgrade takes effect at your next renewal.`;
+      if (noticeEl) {
+        if (isResubscribe) {
+          noticeEl.textContent = `You'll be resubscribed to the ${TIER_LABELS_MAP[key] ?? key} plan immediately. Your new billing cycle starts today.`;
+        } else if (currentSubData.tier_expires_at) {
+          const d = new Date(currentSubData.tier_expires_at).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
+          noticeEl.textContent = `Your current plan stays active until ${d}. The downgrade takes effect at your next renewal.`;
+        }
       }
     };
     container.appendChild(btn);
@@ -1983,19 +2012,38 @@ function showMsmDowngrade() {
 }
 
 async function submitMsmDowngrade() {
+  const err = document.querySelector('#msm-downgrade #msm-error');
   if (!msmSelectedDowngradeTier) {
-    const err = document.querySelector('#msm-downgrade #msm-error');
     if (err) err.textContent = 'Please select a plan.';
     return;
   }
-  const err = document.querySelector('#msm-downgrade #msm-error');
-  try {
-    const r = await fetch('/api/subscription/downgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tier: msmSelectedDowngradeTier }) });
-    const data = await r.json();
-    if (!r.ok) { if (err) err.textContent = data.error ?? 'Downgrade failed.'; return; }
-    await loadSubscription();
-    closeManageSubModal();
-  } catch (e) { if (err) err.textContent = 'Downgrade failed. Please try again.'; }
+  const isResubscribe = currentSubData?.subscription_status === 'cancelled';
+  if (isResubscribe) {
+    const card = document.getElementById('msm-downgrade-card')?.value.replace(/\s/g,'') ?? '';
+    const expiry = document.getElementById('msm-downgrade-expiry')?.value ?? '';
+    const cvv = document.getElementById('msm-downgrade-cvv')?.value ?? '';
+    if (card.length < 16 || expiry.length < 5 || cvv.length < 3) {
+      if (err) err.textContent = 'Please fill in all card details.';
+      return;
+    }
+    const paymentRef = `TEST-${Date.now()}-${Math.random().toString(36).slice(2,8).toUpperCase()}`;
+    try {
+      const r = await fetch('/api/subscription/resume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tier: msmSelectedDowngradeTier, paymentRef }) });
+      const data = await r.json();
+      if (!r.ok) { if (err) err.textContent = data.error ?? 'Resubscription failed.'; return; }
+      if (data.tier) currentUserTier = data.tier;
+      await loadSubscription();
+      closeManageSubModal();
+    } catch (e) { if (err) err.textContent = 'Resubscription failed. Please try again.'; }
+  } else {
+    try {
+      const r = await fetch('/api/subscription/downgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tier: msmSelectedDowngradeTier }) });
+      const data = await r.json();
+      if (!r.ok) { if (err) err.textContent = data.error ?? 'Downgrade failed.'; return; }
+      await loadSubscription();
+      closeManageSubModal();
+    } catch (e) { if (err) err.textContent = 'Downgrade failed. Please try again.'; }
+  }
 }
 
 function showMsmCancel() {
@@ -2070,6 +2118,33 @@ async function toggleSubAutopay(el) {
   const thumb = document.getElementById('msm-autopay-thumb');
   if (track) track.style.background = el.checked ? 'var(--brand)' : '#d1d5db';
   if (thumb) thumb.style.left = el.checked ? '18px' : '2px';
+
+  // Enabling auto-renew while cancelled = un-cancelling, not just flipping a flag
+  if (el.checked && currentSubData?.subscription_status === 'cancelled') {
+    el.checked = false;
+    if (track) track.style.background = '#d1d5db';
+    if (thumb) thumb.style.left = '2px';
+
+    const expiresAt = currentSubData.tier_expires_at ? new Date(currentSubData.tier_expires_at) : null;
+    if (expiresAt && expiresAt > new Date()) {
+      // Still within the paid billing period — reactivate without a new charge
+      const d = expiresAt.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
+      const tierLabel = TIER_LABELS_MAP[currentSubData.tier] ?? currentSubData.tier;
+      if (!confirm(`Reactivate your ${tierLabel} plan?\n\nYour subscription will stay active and auto-renew on ${d}. Your previous cancellation will be undone.`)) return;
+      try {
+        const r = await fetch('/api/subscription/reactivate', { method: 'POST' });
+        const data = await r.json();
+        if (!r.ok) { alert(data.error ?? 'Reactivation failed.'); return; }
+        await loadSubscription();
+        renderMsmMain();
+      } catch (_) { alert('Reactivation failed. Please try again.'); }
+    } else {
+      // Billing period already expired — must pay to restart
+      showResumeModal();
+    }
+    return;
+  }
+
   try {
     await fetch('/api/subscription/autopay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ autopay: el.checked }) });
     await loadSubscription();
@@ -2214,16 +2289,34 @@ async function submitHostingPayment() {
       <button onclick="submitMsmUpgrade()" style="width:100%;padding:0.75rem;background:#7c3aed;color:#fff;border:none;border-radius:8px;font-size:0.95rem;font-weight:600;cursor:pointer;font-family:inherit;">Pay & Upgrade</button>
     </div>
 
-    <!-- Downgrade view -->
+    <!-- Downgrade / resubscribe-at-lower-tier view -->
     <div id="msm-downgrade" style="display:none;">
       <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1.25rem;">
         <button onclick="switchMsmView('main')" style="background:none;border:none;cursor:pointer;color:#9ca3af;font-size:1rem;padding:0;line-height:1;">←</button>
-        <span style="font-size:1.1rem;font-weight:700;">Downgrade Plan</span>
+        <span id="msm-downgrade-title" style="font-size:1.1rem;font-weight:700;">Downgrade Plan</span>
       </div>
       <div id="msm-downgrade-tiers" style="display:flex;flex-direction:column;gap:0.5rem;margin-bottom:1rem;"></div>
       <div id="msm-downgrade-notice" style="font-size:0.82rem;color:#6b7280;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:0.75rem;margin-bottom:1rem;"></div>
+      <!-- Payment fields (shown only when resubscribing from cancelled state) -->
+      <div id="msm-downgrade-payment" style="display:none;">
+        <div style="font-size:0.7rem;font-weight:700;letter-spacing:0.08em;color:#ef4444;background:#fef2f2;border:1px solid #fecaca;padding:3px 10px;border-radius:99px;display:inline-block;margin-bottom:1rem;">TEST PAYMENT — No real charge</div>
+        <div style="margin-bottom:0.875rem;">
+          <label style="font-size:0.78rem;color:#6b7280;display:block;margin-bottom:0.3rem;">Card number</label>
+          <input id="msm-downgrade-card" type="text" placeholder="1234 5678 9012 3456" maxlength="19" oninput="formatHostingCard(this)" style="width:100%;padding:0.6rem 0.8rem;border:1px solid #d1d5db;border-radius:7px;font-size:0.9rem;font-family:monospace;letter-spacing:0.08em;outline:none;" />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;margin-bottom:1rem;">
+          <div>
+            <label style="font-size:0.78rem;color:#6b7280;display:block;margin-bottom:0.3rem;">Expiry (MM/YY)</label>
+            <input id="msm-downgrade-expiry" type="text" placeholder="12/28" maxlength="5" oninput="formatHostingExpiry(this)" style="width:100%;padding:0.6rem 0.8rem;border:1px solid #d1d5db;border-radius:7px;font-size:0.9rem;outline:none;" />
+          </div>
+          <div>
+            <label style="font-size:0.78rem;color:#6b7280;display:block;margin-bottom:0.3rem;">CVV</label>
+            <input id="msm-downgrade-cvv" type="text" placeholder="123" maxlength="4" style="width:100%;padding:0.6rem 0.8rem;border:1px solid #d1d5db;border-radius:7px;font-size:0.9rem;outline:none;" />
+          </div>
+        </div>
+      </div>
       <div id="msm-error" style="color:#ef4444;font-size:0.8rem;min-height:1.2em;margin-bottom:0.5rem;text-align:center;"></div>
-      <button onclick="submitMsmDowngrade()" style="width:100%;padding:0.75rem;background:#6b7280;color:#fff;border:none;border-radius:8px;font-size:0.95rem;font-weight:600;cursor:pointer;font-family:inherit;">Schedule Downgrade</button>
+      <button id="msm-downgrade-submit" onclick="submitMsmDowngrade()" style="width:100%;padding:0.75rem;background:#6b7280;color:#fff;border:none;border-radius:8px;font-size:0.95rem;font-weight:600;cursor:pointer;font-family:inherit;">Schedule Downgrade</button>
     </div>
 
     <!-- Cancel step 1 -->

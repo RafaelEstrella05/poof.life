@@ -3039,7 +3039,7 @@ app.post("/api/subscription/cancel", requireAuth, async (req, res) => {
     const { unpublishNow = false } = req.body ?? {};
     await query(
       `UPDATE users SET subscription_status = 'cancelled', subscription_cancelled_at = now(),
-       subscription_autopay = false WHERE id = $1`,
+       subscription_autopay = false, tier_next = NULL WHERE id = $1`,
       [req.session.userId]
     );
     if (unpublishNow) {
@@ -3095,22 +3095,48 @@ app.post("/api/subscription/downgrade", requireAuth, async (req, res) => {
 
 app.post("/api/subscription/resume", requireAuth, async (req, res) => {
   try {
-    const { paymentRef } = req.body ?? {};
+    const { paymentRef, tier: requestedTier } = req.body ?? {};
     if (!paymentRef?.trim()) return res.status(400).json({ error: "paymentRef is required" });
-    const user = await queryOne(`SELECT tier FROM users WHERE id = $1`, [req.session.userId]);
+    const user = await queryOne(`SELECT tier, subscription_status FROM users WHERE id = $1`, [req.session.userId]);
     if (!user) return res.status(401).json({ error: "Unauthorized" });
-    const price = TIERS[user.tier]?.price ?? TIERS.starter.price;
+    // When resubscribing from a cancelled state, allow choosing a different (lower) tier
+    const newTier = (user.subscription_status === 'cancelled' && requestedTier && TIERS[requestedTier])
+      ? requestedTier
+      : user.tier;
+    const price = TIERS[newTier]?.price ?? TIERS.starter.price;
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
     await query(
-      `UPDATE users SET subscription_status = 'active', tier_expires_at = $1,
-       tier_purchased_at = now(), tier_payment_ref = $2, tier_amount_usd = $3,
+      `UPDATE users SET subscription_status = 'active', tier = $1, tier_expires_at = $2,
+       tier_purchased_at = now(), tier_payment_ref = $3, tier_amount_usd = $4,
        subscription_cancelled_at = NULL, tier_next = NULL
-       WHERE id = $4`,
-      [expiresAt, paymentRef.trim(), price, req.session.userId]
+       WHERE id = $5`,
+      [newTier, expiresAt, paymentRef.trim(), price, req.session.userId]
     );
-    req.session.tier = user.tier;
+    req.session.tier = newTier;
     await new Promise((ok, fail) => req.session.save(e => e ? fail(e) : ok()));
-    res.json({ ok: true, tier: user.tier, expires_at: expiresAt });
+    res.json({ ok: true, tier: newTier, expires_at: expiresAt });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/api/subscription/reactivate", requireAuth, async (req, res) => {
+  try {
+    const user = await queryOne(
+      `SELECT subscription_status, tier_expires_at FROM users WHERE id = $1`,
+      [req.session.userId]
+    );
+    if (!user) return res.status(401).json({ error: "Unauthorized" });
+    if (user.subscription_status !== 'cancelled') {
+      return res.status(400).json({ error: "Subscription is not cancelled" });
+    }
+    if (!user.tier_expires_at || new Date(user.tier_expires_at) <= new Date()) {
+      return res.status(400).json({ error: "Subscription has already expired. Please resubscribe with payment." });
+    }
+    await query(
+      `UPDATE users SET subscription_status = 'active', subscription_autopay = true,
+       subscription_cancelled_at = NULL WHERE id = $1`,
+      [req.session.userId]
+    );
+    res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
