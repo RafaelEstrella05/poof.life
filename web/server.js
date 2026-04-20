@@ -2465,8 +2465,9 @@ app.post("/api/auth/signup", async (req, res) => {
 
     const hash = await bcrypt.hash(password, 12);
     const user = await queryOne(
-      `INSERT INTO users (email, username, password_hash, role, tier, tier_purchased_at, tier_payment_ref, tier_amount_usd)
-       VALUES ($1, $2, $3, 'user', $4, now(), $5, $6)
+      `INSERT INTO users (email, username, password_hash, role, tier, tier_purchased_at, tier_payment_ref,
+                          tier_amount_usd, tier_expires_at, subscription_status)
+       VALUES ($1, $2, $3, 'user', $4, now(), $5, $6, now() + INTERVAL '30 days', 'active')
        RETURNING id, email, username, role, tier`,
       [email.trim().toLowerCase(), username.trim(), hash, selectedTier, paymentRef.trim(), TIERS[selectedTier].price]
     );
@@ -2516,7 +2517,9 @@ app.get("/api/auth/me", async (req, res) => {
   if (!req.session?.userId) return res.status(401).json({ user: null });
   try {
     const user = await queryOne(
-      `SELECT id, email, username, role, tier FROM users WHERE id = $1`,
+      `SELECT id, email, username, role, tier,
+              subscription_status, tier_expires_at, tier_next, subscription_autopay
+       FROM users WHERE id = $1`,
       [req.session.userId]
     );
     if (!user) return res.status(401).json({ user: null });
@@ -2563,7 +2566,9 @@ app.get("/api/my-sites", requireAuth, async (req, res) => {
                 cs.event_hint,
                 cs.state     AS chat_state,
                 (SELECT expires_at FROM site_subscriptions
-                 WHERE site_id = s.id ORDER BY expires_at DESC LIMIT 1) AS hosting_expires_at
+                 WHERE site_id = s.id ORDER BY expires_at DESC LIMIT 1) AS hosting_expires_at,
+                (SELECT subscription_status FROM site_subscriptions
+                 WHERE site_id = s.id ORDER BY expires_at DESC LIMIT 1) AS hosting_status
          FROM sites s
          LEFT JOIN chat_sessions cs ON cs.site_id = s.id AND cs.state IN ('revision', 'done')
          WHERE s.user_id = $1 AND s.status != 'deleted'
@@ -2578,7 +2583,8 @@ app.get("/api/my-sites", requireAuth, async (req, res) => {
                 cs.id        AS chat_session_id,
                 cs.event_hint,
                 cs.state     AS chat_state,
-                NULL::timestamptz AS hosting_expires_at
+                NULL::timestamptz AS hosting_expires_at,
+                NULL::text        AS hosting_status
          FROM chat_sessions cs
          WHERE cs.user_id = $1
            AND cs.site_id IS NULL
@@ -2597,6 +2603,7 @@ app.get("/api/my-sites", requireAuth, async (req, res) => {
       vercel_url: r.vercel_url,
       created_at: r.created_at,
       hosting_active: r.hosting_expires_at ? new Date(r.hosting_expires_at) > new Date() : false,
+      hosting_status: r.hosting_status ?? null,
       chat_session: r.chat_session_id
         ? { id: r.chat_session_id, event_hint: r.event_hint, state: r.chat_state }
         : null,
@@ -2994,6 +3001,157 @@ app.post("/api/payment/hosting/:name", requireAuth, requireSiteOwner, async (req
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ── Subscription management ────────────────────────────────────────────────────
+
+async function getSubscriptionData(userId) {
+  const user = await queryOne(
+    `SELECT tier, tier_expires_at, tier_purchased_at, subscription_status,
+            subscription_autopay, tier_next, subscription_cancelled_at
+     FROM users WHERE id = $1`,
+    [userId]
+  );
+  if (!user) return null;
+  const periodStart = user.tier_purchased_at ?? new Date(0);
+  const rows = await query(
+    `SELECT COUNT(*) AS count FROM usage_events
+     WHERE user_id = $1 AND event_type = 'revision' AND created_at >= $2`,
+    [userId, periodStart]
+  );
+  const cfg = TIERS[user.tier] ?? TIERS.starter;
+  return {
+    ...user,
+    revisions_used: parseInt(rows[0].count, 10),
+    revisions_limit: cfg.revisions,
+    price: cfg.price,
+  };
+}
+
+app.get("/api/subscription", requireAuth, async (req, res) => {
+  try {
+    const data = await getSubscriptionData(req.session.userId);
+    if (!data) return res.status(401).json({ error: "Unauthorized" });
+    res.json(data);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/api/subscription/cancel", requireAuth, async (req, res) => {
+  try {
+    const { unpublishNow = false } = req.body ?? {};
+    await query(
+      `UPDATE users SET subscription_status = 'cancelled', subscription_cancelled_at = now(),
+       subscription_autopay = false WHERE id = $1`,
+      [req.session.userId]
+    );
+    if (unpublishNow) {
+      await query(`UPDATE sites SET status = 'local' WHERE user_id = $1 AND status = 'published'`, [req.session.userId]);
+      await query(
+        `UPDATE site_subscriptions SET subscription_status = 'cancelled', cancelled_at = now(), autopay = false
+         WHERE user_id = $1 AND subscription_status = 'active'`,
+        [req.session.userId]
+      );
+    }
+    res.json({ ok: true, unpublished: unpublishNow });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/api/subscription/upgrade", requireAuth, async (req, res) => {
+  try {
+    const { tier, paymentRef } = req.body ?? {};
+    const TIER_ORDER = { starter: 0, standard: 1, premium: 2 };
+    const user = await queryOne(`SELECT tier FROM users WHERE id = $1`, [req.session.userId]);
+    if (!user) return res.status(401).json({ error: "Unauthorized" });
+    if (!TIERS[tier] || TIER_ORDER[tier] <= TIER_ORDER[user.tier]) {
+      return res.status(400).json({ error: "Target tier must be higher than current tier" });
+    }
+    if (!paymentRef?.trim()) return res.status(400).json({ error: "paymentRef is required" });
+    const price = TIERS[tier].price;
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    await query(
+      `UPDATE users SET tier = $1, tier_expires_at = $2, tier_purchased_at = now(),
+       tier_payment_ref = $3, tier_amount_usd = $4, tier_next = NULL,
+       subscription_status = 'active', subscription_cancelled_at = NULL
+       WHERE id = $5`,
+      [tier, expiresAt, paymentRef.trim(), price, req.session.userId]
+    );
+    req.session.tier = tier;
+    await new Promise((ok, fail) => req.session.save(e => e ? fail(e) : ok()));
+    res.json({ ok: true, tier, expires_at: expiresAt });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/api/subscription/downgrade", requireAuth, async (req, res) => {
+  try {
+    const { tier } = req.body ?? {};
+    const TIER_ORDER = { starter: 0, standard: 1, premium: 2 };
+    const user = await queryOne(`SELECT tier, tier_expires_at FROM users WHERE id = $1`, [req.session.userId]);
+    if (!user) return res.status(401).json({ error: "Unauthorized" });
+    if (!TIERS[tier] || TIER_ORDER[tier] >= TIER_ORDER[user.tier]) {
+      return res.status(400).json({ error: "Target tier must be lower than current tier" });
+    }
+    await query(`UPDATE users SET tier_next = $1 WHERE id = $2`, [tier, req.session.userId]);
+    res.json({ ok: true, tier_next: tier, effective_at: user.tier_expires_at });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/api/subscription/resume", requireAuth, async (req, res) => {
+  try {
+    const { paymentRef } = req.body ?? {};
+    if (!paymentRef?.trim()) return res.status(400).json({ error: "paymentRef is required" });
+    const user = await queryOne(`SELECT tier FROM users WHERE id = $1`, [req.session.userId]);
+    if (!user) return res.status(401).json({ error: "Unauthorized" });
+    const price = TIERS[user.tier]?.price ?? TIERS.starter.price;
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    await query(
+      `UPDATE users SET subscription_status = 'active', tier_expires_at = $1,
+       tier_purchased_at = now(), tier_payment_ref = $2, tier_amount_usd = $3,
+       subscription_cancelled_at = NULL, tier_next = NULL
+       WHERE id = $4`,
+      [expiresAt, paymentRef.trim(), price, req.session.userId]
+    );
+    req.session.tier = user.tier;
+    await new Promise((ok, fail) => req.session.save(e => e ? fail(e) : ok()));
+    res.json({ ok: true, tier: user.tier, expires_at: expiresAt });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/api/subscription/autopay", requireAuth, async (req, res) => {
+  try {
+    const { autopay } = req.body ?? {};
+    if (typeof autopay !== "boolean") return res.status(400).json({ error: "autopay must be a boolean" });
+    await query(`UPDATE users SET subscription_autopay = $1 WHERE id = $2`, [autopay, req.session.userId]);
+    res.json({ ok: true, autopay });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/api/subscription/hosting/:name/cancel", requireAuth, requireSiteOwner, async (req, res) => {
+  try {
+    const site = await queryOne(`SELECT id FROM sites WHERE name = $1 AND status != 'deleted'`, [req.params.name]);
+    if (!site) return res.status(404).json({ error: "Site not found" });
+    await query(
+      `UPDATE site_subscriptions SET subscription_status = 'cancelled', cancelled_at = now(), autopay = false
+       WHERE site_id = $1 AND user_id = $2 AND subscription_status = 'active'`,
+      [site.id, req.session.userId]
+    );
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/api/subscription/hosting/:name/autopay", requireAuth, requireSiteOwner, async (req, res) => {
+  try {
+    const { autopay } = req.body ?? {};
+    if (typeof autopay !== "boolean") return res.status(400).json({ error: "autopay must be a boolean" });
+    const site = await queryOne(`SELECT id FROM sites WHERE name = $1 AND status != 'deleted'`, [req.params.name]);
+    if (!site) return res.status(404).json({ error: "Site not found" });
+    await query(
+      `UPDATE site_subscriptions SET autopay = $1
+       WHERE id = (SELECT id FROM site_subscriptions WHERE site_id = $2 ORDER BY expires_at DESC LIMIT 1)
+         AND user_id = $3`,
+      [autopay, site.id, req.session.userId]
+    );
+    res.json({ ok: true, autopay });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // ── Admin: users table ─────────────────────────────────────────────────────────
 app.get("/api/admin/users", requireAdmin, async (req, res) => {
   try {
@@ -3126,6 +3284,43 @@ app.use("/preview/:name", requireAuth, async (req, res) => {
 const server = createServer(app);
 const wss = new WebSocketServer({ noServer: true, maxPayload: 100 * 1024 * 1024 }); // 100MB for image uploads
 
+async function checkAIAccess(userId, msgType) {
+  try {
+    const user = await queryOne(
+      `SELECT subscription_status, tier, tier_purchased_at FROM users WHERE id = $1`,
+      [userId]
+    );
+    if (!user) return { allowed: false, code: "auth_error", msg: "User not found." };
+    if (user.subscription_status === "paused") {
+      return {
+        allowed: false, code: "subscription_paused",
+        msg: "Your subscription is paused. Please resubscribe to continue using AI features.",
+      };
+    }
+    if (msgType === "eu-revise" && TIERS[user.tier]?.revisions !== null) {
+      const periodStart = user.tier_purchased_at ?? new Date(0);
+      const rows = await query(
+        `SELECT COUNT(*) AS count FROM usage_events
+         WHERE user_id = $1 AND event_type = 'revision' AND created_at >= $2`,
+        [userId, periodStart]
+      );
+      const limit = TIERS[user.tier].revisions;
+      const used = parseInt(rows[0].count, 10);
+      if (used >= limit) {
+        return {
+          allowed: false, code: "revision_limit_reached",
+          msg: `You've used all ${limit} revision${limit !== 1 ? "s" : ""} for this billing period. Upgrade your plan for more.`,
+          revisions_used: used, revisions_limit: limit,
+        };
+      }
+    }
+    return { allowed: true };
+  } catch (e) {
+    console.error("[WS] checkAIAccess error:", e.message);
+    return { allowed: true }; // fail open on DB error
+  }
+}
+
 // Authenticate WS upgrade using the express-session cookie
 server.on("upgrade", (req, socket, head) => {
   sessionMiddleware(req, {}, () => {
@@ -3165,7 +3360,7 @@ wss.on("connection", (ws, req) => {
     loadOrCreateChatSession(session).catch((e) => console.error("[WS] loadOrCreateChatSession error:", e));
   }
 
-  ws.on("message", (raw) => {
+  ws.on("message", async (raw) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
     console.log("[WS] message received:", msg.type, msg.name ?? "");
@@ -3184,6 +3379,11 @@ wss.on("connection", (ws, req) => {
 
     // ── EU photo uploads (processed independently, non-blocking) ────────────
     if (msg.type === "eu-photos") {
+      const access = await checkAIAccess(userId, "eu-photos");
+      if (!access.allowed) {
+        session.send({ type: "eu-error", message: access.msg, code: access.code });
+        return;
+      }
       processEuPhotos(session, msg.files ?? [])
         .catch((e) => { console.error("[WS] eu-photos error:", e); session.euError(e.message); });
       return;
@@ -3191,6 +3391,11 @@ wss.on("connection", (ws, req) => {
 
     // ── EU suggest-more (non-blocking, can arrive while conversation waits) ──
     if (msg.type === "eu-suggest-more") {
+      const access = await checkAIAccess(userId, "eu-suggest-more");
+      if (!access.allowed) {
+        session.send({ type: "eu-error", message: access.msg, code: access.code });
+        return;
+      }
       const { questionId, questionLabel, questionType, multi, existingValues } = msg;
       suggestMoreOptions(session, questionId, questionLabel, questionType, multi, existingValues ?? [])
         .catch((e) => console.error("[EU] suggest-more error:", e));
@@ -3216,6 +3421,18 @@ wss.on("connection", (ws, req) => {
     if (session.busy) {
       session.error("A task is already running. Please wait.");
       return;
+    }
+
+    // ── AI access enforcement ────────────────────────────────────────────────
+    if (msg.type === "eu-start" || msg.type === "eu-revise") {
+      const access = await checkAIAccess(userId, msg.type);
+      if (!access.allowed) {
+        session.send({
+          type: "eu-error", message: access.msg, code: access.code,
+          revisions_used: access.revisions_used, revisions_limit: access.revisions_limit,
+        });
+        return;
+      }
     }
 
     // ── Legacy admin generate ────────────────────────────────────────────────
@@ -3283,6 +3500,81 @@ wss.on("connection", (ws, req) => {
   ws.on("close", () => console.log("[WS] client disconnected, userId:", userId));
 });
 
+// ── Daily subscription sweep ───────────────────────────────────────────────────
+
+let sweepRunning = false;
+
+async function runDailySweep() {
+  if (sweepRunning) { console.log("[sweep] skipping — already running"); return; }
+  sweepRunning = true;
+  console.log("[sweep] running daily subscription sweep…");
+  try {
+    // ── 1. User tier expirations ─────────────────────────────────────────────
+    const expiredUsers = await query(
+      `SELECT id, tier, subscription_status, subscription_autopay, tier_next
+       FROM users
+       WHERE tier_expires_at <= now() AND subscription_status IN ('active','cancelled')`
+    );
+    for (const user of expiredUsers) {
+      const newTier = user.tier_next ?? user.tier;
+      if (user.subscription_status === "active" && user.subscription_autopay) {
+        const price = TIERS[newTier]?.price ?? TIERS.starter.price;
+        const ref = `AUTO-${Date.now()}-${Math.random().toString(36).slice(2,8).toUpperCase()}`;
+        await query(
+          `UPDATE users SET tier = $1, tier_expires_at = now() + INTERVAL '30 days',
+           tier_purchased_at = now(), tier_payment_ref = $2, tier_amount_usd = $3,
+           tier_next = NULL, subscription_status = 'active' WHERE id = $4`,
+          [newTier, ref, price, user.id]
+        );
+        console.log(`[sweep] autopay renewed user ${user.id} → ${newTier}`);
+      } else {
+        await query(
+          `UPDATE users SET subscription_status = 'paused', tier = $1, tier_next = NULL WHERE id = $2`,
+          [newTier, user.id]
+        );
+        console.log(`[sweep] paused user ${user.id}`);
+      }
+    }
+
+    // ── 2. Site subscription expirations ─────────────────────────────────────
+    const expiredSites = await query(
+      `SELECT ss.id, ss.site_id, ss.autopay, u.tier
+       FROM site_subscriptions ss
+       JOIN users u ON u.id = ss.user_id
+       WHERE ss.expires_at <= now() AND ss.subscription_status IN ('active','cancelled')
+       ORDER BY ss.site_id, ss.expires_at DESC`
+    );
+    const seenSites = new Set();
+    for (const ss of expiredSites) {
+      if (seenSites.has(ss.site_id)) continue;
+      seenSites.add(ss.site_id);
+      if (ss.autopay) {
+        const hosting = TIERS[ss.tier]?.hosting ?? TIERS.starter.hosting;
+        const ref = `AUTO-HOSTING-${Date.now()}-${Math.random().toString(36).slice(2,8).toUpperCase()}`;
+        await query(
+          `UPDATE site_subscriptions SET expires_at = now() + INTERVAL '30 days',
+           subscribed_at = now(), payment_ref = $1, amount_usd = $2,
+           subscription_status = 'active' WHERE id = $3`,
+          [ref, hosting, ss.id]
+        );
+        console.log(`[sweep] autopay renewed hosting for site ${ss.site_id}`);
+      } else {
+        await query(
+          `UPDATE site_subscriptions SET subscription_status = 'paused' WHERE id = $1`,
+          [ss.id]
+        );
+        console.log(`[sweep] paused hosting for site ${ss.site_id}`);
+      }
+    }
+
+    console.log("[sweep] complete.");
+  } catch (e) {
+    console.error("[sweep] error:", e.message);
+  } finally {
+    sweepRunning = false;
+  }
+}
+
 // ── Start ──────────────────────────────────────────────────────────────────────
 
 async function applyMigrations() {
@@ -3339,11 +3631,26 @@ async function applyMigrations() {
     CREATE INDEX IF NOT EXISTS revision_feedback_user_idx    ON revision_feedback (user_id);
   `);
 
+  // Subscription lifecycle columns
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_status TEXT NOT NULL DEFAULT 'active' CHECK (subscription_status IN ('active','cancelled','paused'))`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS tier_expires_at TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS tier_next TEXT CHECK (tier_next IN ('starter','standard','premium'))`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_autopay BOOLEAN NOT NULL DEFAULT false`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_cancelled_at TIMESTAMPTZ`);
+  await pool.query(`UPDATE users SET tier_expires_at = COALESCE(tier_purchased_at, now()) + INTERVAL '30 days' WHERE tier_expires_at IS NULL`);
+  await pool.query(`ALTER TABLE site_subscriptions ADD COLUMN IF NOT EXISTS subscription_status TEXT NOT NULL DEFAULT 'active' CHECK (subscription_status IN ('active','cancelled','paused'))`);
+  await pool.query(`ALTER TABLE site_subscriptions ADD COLUMN IF NOT EXISTS autopay BOOLEAN NOT NULL DEFAULT false`);
+  await pool.query(`ALTER TABLE site_subscriptions ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS users_sub_status_expires_idx ON users (subscription_status, tier_expires_at) WHERE subscription_status IN ('active','cancelled')`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS site_subs_status_expires_idx ON site_subscriptions (subscription_status, expires_at) WHERE subscription_status IN ('active','cancelled')`);
+
   console.log("[db] migrations applied");
 }
 
 applyMigrations()
   .then(() => {
+    runDailySweep();
+    setInterval(runDailySweep, 24 * 60 * 60 * 1000);
     server.listen(PORT, () => {
       console.log(`poof.life web app → http://localhost:${PORT}`);
     });

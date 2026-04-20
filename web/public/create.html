@@ -295,6 +295,37 @@
     </div>
     <div id="sites-list"></div>
   </div>
+
+  <!-- Subscription paused banner -->
+  <div id="sub-paused-banner" style="display:none;width:100%;max-width:560px;margin-top:0.75rem;background:#fef2f2;border:1.5px solid #fecaca;border-radius:12px;padding:0.875rem 1.25rem;text-align:center;">
+    <div style="font-weight:600;color:#991b1b;font-size:0.9rem;margin-bottom:0.3rem;">Subscription paused</div>
+    <div style="font-size:0.8rem;color:#7f1d1d;margin-bottom:0.75rem;">AI features are disabled. Resubscribe to continue building.</div>
+    <button onclick="showResumeModal()" style="background:#dc2626;color:#fff;border:none;border-radius:8px;padding:0.5rem 1.25rem;font-size:0.875rem;font-weight:600;cursor:pointer;font-family:inherit;">Resubscribe now</button>
+  </div>
+
+  <!-- Subscription panel -->
+  <div id="subscription-panel" style="display:none;width:100%;max-width:560px;margin-top:0.75rem;background:#fff;border:1.5px solid var(--border);border-radius:14px;padding:1rem 1.25rem;">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.5rem;">
+      <div>
+        <span id="sub-tier-label" style="font-weight:600;font-size:0.9rem;color:var(--text);"></span>
+        <span id="sub-status-badge" style="margin-left:0.5rem;font-size:0.68rem;font-weight:700;padding:2px 8px;border-radius:99px;text-transform:uppercase;letter-spacing:0.05em;"></span>
+      </div>
+      <div style="display:flex;gap:0.5rem;align-items:center;">
+        <button id="sub-resubscribe-btn" onclick="showResumeModal()" style="display:none;font-size:0.78rem;background:var(--brand);color:#fff;border:none;border-radius:7px;padding:0.3rem 0.75rem;cursor:pointer;font-weight:600;font-family:inherit;">Resubscribe</button>
+        <button onclick="showManageSubModal()" style="font-size:0.78rem;color:var(--text-muted);background:none;border:1.5px solid var(--border);border-radius:7px;padding:0.3rem 0.75rem;cursor:pointer;font-family:inherit;">Manage</button>
+      </div>
+    </div>
+    <div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.5rem;">
+      <span id="sub-expires-label"></span>
+      <span id="sub-tier-next-notice" style="display:none;margin-left:0.5rem;color:#f59e0b;font-weight:500;"></span>
+    </div>
+    <div style="display:flex;align-items:center;gap:0.75rem;">
+      <div style="flex:1;background:#f3f4f6;border-radius:99px;height:5px;overflow:hidden;">
+        <div id="sub-revisions-bar" style="height:100%;background:var(--brand);border-radius:99px;transition:width 0.3s;width:0%;"></div>
+      </div>
+      <span id="sub-revisions-meter" style="font-size:0.75rem;color:var(--text-muted);white-space:nowrap;"></span>
+    </div>
+  </div>
 </div>
 
 <!-- App shell -->
@@ -390,6 +421,16 @@
   if (landingEmail) landingEmail.textContent = user.email;
   currentUserTier = user.tier || 'starter';
 
+  // Seed subscription panel immediately from auth/me data (no extra round-trip)
+  currentSubData = {
+    tier: user.tier || 'starter',
+    subscription_status: user.subscription_status ?? 'active',
+    tier_expires_at: user.tier_expires_at ?? null,
+    tier_next: user.tier_next ?? null,
+    subscription_autopay: user.subscription_autopay ?? false,
+  };
+  renderSubscriptionPanel(currentSubData);
+
   // Load the user's site portfolio for the dashboard
   try {
     const sitesRes = await fetch('/api/my-sites');
@@ -400,8 +441,9 @@
     }
   } catch (_) {}
 
-  // Eagerly connect WS to check for a resumable session
-  connect();
+  // Load full subscription data (includes revisions_used)
+  loadSubscription();
+  // WS is connected lazily when the user starts or resumes a site
 })();
 
 async function logout() {
@@ -518,6 +560,7 @@ function handleMessage(msg) {
       refreshPreview(msg.previewUrl);
       lastRevisionUsageEventId = msg.usageEventId ?? null;
       addRevisionDoneMsg("Done! I've applied your changes. How does it look?");
+      loadSubscription(); // refresh revision meter
       break;
     case 'eu-published':
       setPhase('revision');
@@ -537,6 +580,9 @@ function handleMessage(msg) {
     case 'eu-error':
       setPhase(phase === 'building' || phase === 'revising' ? 'revision' : 'planning');
       addMsg('system', `⚠ ${msg.message}`);
+      if (msg.code === 'subscription_paused' || msg.code === 'revision_limit_reached') {
+        loadSubscription();
+      }
       break;
   }
 }
@@ -681,12 +727,22 @@ function escHtml(str) {
 
 function continueSite(chatSessionId) {
   isSwitchingSession = true;
-  send({ type: 'eu-load-session', chatSessionId });
+  if (!ws || ws.readyState !== 1) {
+    connect();
+    setTimeout(() => send({ type: 'eu-load-session', chatSessionId }), 400);
+  } else {
+    send({ type: 'eu-load-session', chatSessionId });
+  }
 }
 
 function editSite(siteId) {
   isSwitchingSession = true;
-  send({ type: 'eu-resume-site', siteId });
+  if (!ws || ws.readyState !== 1) {
+    connect();
+    setTimeout(() => send({ type: 'eu-resume-site', siteId }), 400);
+  } else {
+    send({ type: 'eu-resume-site', siteId });
+  }
 }
 
 function clearChatUI() {
@@ -1645,7 +1701,7 @@ function startFromHint(hint) {
   // Enable basic input area (will be locked properly by phase logic)
   addMsg('ai', `Great! Let's build your event website. I'll ask you a few quick questions to get started. 🎉`);
 
-  // WS is already connected (eagerly on page load); just send eu-start
+  // Connect lazily on first use
   currentEventHint = hint.trim();
   questionHistory = [];
   if (!ws || ws.readyState !== 1) {
@@ -1686,9 +1742,342 @@ document.getElementById('chat-input').addEventListener('input', function() {
   this.style.height = Math.min(this.scrollHeight, 120) + 'px';
 });
 
-// ── Hosting activation modal ──────────────────────────────────────────────────
+// ── Subscription management ───────────────────────────────────────────────────
 const HOSTING_COSTS = { starter: 7, standard: 9, premium: 12 };
 const TIER_LABELS_MAP = { starter: 'Starter', standard: 'Standard', premium: 'Premium' };
+const TIER_ORDER = { starter: 0, standard: 1, premium: 2 };
+const TIER_PRICES = { starter: 59, standard: 99, premium: 149 };
+
+let currentSubData = null;
+
+async function loadSubscription() {
+  try {
+    const r = await fetch('/api/subscription');
+    if (!r.ok) return;
+    currentSubData = await r.json();
+    renderSubscriptionPanel(currentSubData);
+  } catch (_) {}
+}
+
+function renderSubscriptionPanel(sub) {
+  if (!sub) return;
+  const panel = document.getElementById('subscription-panel');
+  const banner = document.getElementById('sub-paused-banner');
+  if (!panel) return;
+
+  panel.style.display = 'block';
+  const isPaused = sub.subscription_status === 'paused';
+  if (banner) banner.style.display = isPaused ? '' : 'none';
+
+  // Tier label
+  const el = document.getElementById('sub-tier-label');
+  if (el) el.textContent = (TIER_LABELS_MAP[sub.tier] ?? sub.tier) + ' Plan';
+
+  // Status badge
+  const badge = document.getElementById('sub-status-badge');
+  if (badge) {
+    const MAP = {
+      active:    { text: 'Active',    bg: '#d1fae5', color: '#065f46' },
+      cancelled: { text: 'Cancels',   bg: '#fef3c7', color: '#92400e' },
+      paused:    { text: 'Paused',    bg: '#fee2e2', color: '#991b1b' },
+    };
+    const s = MAP[sub.subscription_status] ?? MAP.active;
+    badge.textContent = s.text;
+    badge.style.background = s.bg;
+    badge.style.color = s.color;
+  }
+
+  // Expiry label
+  const expiresEl = document.getElementById('sub-expires-label');
+  if (expiresEl && sub.tier_expires_at) {
+    const d = new Date(sub.tier_expires_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    expiresEl.textContent = sub.subscription_status === 'active' ? `Renews ${d}` : `Expires ${d}`;
+  }
+
+  // Pending downgrade notice
+  const nextEl = document.getElementById('sub-tier-next-notice');
+  if (nextEl) {
+    if (sub.tier_next) {
+      const nd = sub.tier_expires_at ? new Date(sub.tier_expires_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '—';
+      nextEl.textContent = `Downgrades to ${TIER_LABELS_MAP[sub.tier_next]} on ${nd}`;
+      nextEl.style.display = '';
+    } else {
+      nextEl.style.display = 'none';
+    }
+  }
+
+  // Revision meter
+  const limit = sub.revisions_limit;
+  const used = sub.revisions_used ?? 0;
+  const bar = document.getElementById('sub-revisions-bar');
+  const meter = document.getElementById('sub-revisions-meter');
+  if (bar && meter) {
+    if (limit === null) {
+      bar.style.width = '30%';
+      meter.textContent = `${used} revisions (unlimited)`;
+    } else {
+      const pct = Math.min(100, Math.round((used / limit) * 100));
+      bar.style.width = pct + '%';
+      bar.style.background = pct >= 100 ? '#ef4444' : 'var(--brand)';
+      meter.textContent = `${used} / ${limit} revisions`;
+    }
+  }
+
+  // Resubscribe button
+  const resubBtn = document.getElementById('sub-resubscribe-btn');
+  if (resubBtn) resubBtn.style.display = isPaused ? '' : 'none';
+
+  // Disable AI inputs when paused
+  const hintInput = document.getElementById('hint-input');
+  const hintBtn = document.getElementById('hint-btn');
+  if (hintInput) hintInput.disabled = isPaused;
+  if (hintBtn) hintBtn.disabled = isPaused;
+}
+
+// ── Manage subscription modal ─────────────────────────────────────────────────
+
+let msmSelectedUpgradeTier = null;
+let msmSelectedDowngradeTier = null;
+let msmCancelledConfirmed = false;
+
+function showManageSubModal() {
+  document.getElementById('manage-sub-modal').style.display = 'flex';
+  switchMsmView('main');
+  renderMsmMain();
+}
+
+function closeManageSubModal() {
+  document.getElementById('manage-sub-modal').style.display = 'none';
+}
+
+function switchMsmView(view) {
+  for (const id of ['msm-main','msm-upgrade','msm-downgrade','msm-cancel-step1','msm-cancel-step2','msm-resume']) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = id === 'msm-' + view ? '' : 'none';
+  }
+  // Clear all error elements
+  document.querySelectorAll('#manage-sub-modal #msm-error').forEach(el => { el.textContent = ''; });
+}
+
+function renderMsmMain() {
+  if (!currentSubData) return;
+  const sub = currentSubData;
+
+  const tierEl = document.getElementById('msm-main-tier');
+  if (tierEl) tierEl.textContent = (TIER_LABELS_MAP[sub.tier] ?? sub.tier) + ' Plan';
+
+  const statusEl = document.getElementById('msm-main-status');
+  if (statusEl) {
+    const MAP = {
+      active:    { text: 'Active',    bg: '#d1fae5', color: '#065f46' },
+      cancelled: { text: 'Cancelled', bg: '#fef3c7', color: '#92400e' },
+      paused:    { text: 'Paused',    bg: '#fee2e2', color: '#991b1b' },
+    };
+    const s = MAP[sub.subscription_status] ?? MAP.active;
+    statusEl.textContent = s.text;
+    statusEl.style.background = s.bg;
+    statusEl.style.color = s.color;
+  }
+
+  const expiresEl = document.getElementById('msm-main-expires');
+  if (expiresEl && sub.tier_expires_at) {
+    const d = new Date(sub.tier_expires_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    expiresEl.textContent = sub.subscription_status === 'active' ? `Renews ${d}` : `Expires ${d}`;
+  }
+
+  // Autopay toggle
+  const toggle = document.getElementById('msm-autopay-toggle');
+  const track = document.getElementById('msm-autopay-track');
+  const thumb = document.getElementById('msm-autopay-thumb');
+  if (toggle) {
+    toggle.checked = !!sub.subscription_autopay;
+    if (track) track.style.background = sub.subscription_autopay ? 'var(--brand)' : '#d1d5db';
+    if (thumb) thumb.style.left = sub.subscription_autopay ? '18px' : '2px';
+  }
+
+  // Show/hide action buttons
+  const upgradeBtn = document.getElementById('msm-upgrade-btn');
+  const downgradeBtn = document.getElementById('msm-downgrade-btn');
+  const cancelBtn = document.getElementById('msm-cancel-btn');
+  if (upgradeBtn) upgradeBtn.style.display = sub.tier === 'premium' ? 'none' : '';
+  if (downgradeBtn) downgradeBtn.style.display = sub.tier === 'starter' ? 'none' : '';
+  if (cancelBtn) cancelBtn.style.display = (sub.subscription_status === 'cancelled' || sub.subscription_status === 'paused') ? 'none' : '';
+}
+
+function showMsmUpgrade() {
+  msmSelectedUpgradeTier = null;
+  const container = document.getElementById('msm-upgrade-tiers');
+  if (!container || !currentSubData) return;
+  container.innerHTML = '';
+  const myOrder = TIER_ORDER[currentSubData.tier] ?? 0;
+  for (const [key, label] of [['standard','Standard — $99/mo'],['premium','Premium — $149/mo']]) {
+    if ((TIER_ORDER[key] ?? 0) <= myOrder) continue;
+    const btn = document.createElement('button');
+    btn.textContent = label;
+    btn.dataset.tier = key;
+    btn.style.cssText = 'width:100%;padding:0.65rem 1rem;border:1.5px solid var(--border);border-radius:8px;font-size:0.875rem;text-align:left;cursor:pointer;background:#fff;font-family:inherit;transition:border-color 0.15s;';
+    btn.onclick = () => {
+      container.querySelectorAll('button').forEach(b => { b.style.borderColor = 'var(--border)'; b.style.background = '#fff'; });
+      btn.style.borderColor = 'var(--brand)';
+      btn.style.background = '#faf5ff';
+      msmSelectedUpgradeTier = key;
+    };
+    container.appendChild(btn);
+  }
+  // Clear card fields
+  ['msm-upgrade-card','msm-upgrade-expiry','msm-upgrade-cvv'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  switchMsmView('upgrade');
+}
+
+async function submitMsmUpgrade() {
+  if (!msmSelectedUpgradeTier) {
+    const err = document.querySelector('#msm-upgrade #msm-error');
+    if (err) err.textContent = 'Please select a plan.';
+    return;
+  }
+  const card = document.getElementById('msm-upgrade-card')?.value.replace(/\s/g,'') ?? '';
+  const expiry = document.getElementById('msm-upgrade-expiry')?.value ?? '';
+  const cvv = document.getElementById('msm-upgrade-cvv')?.value ?? '';
+  const err = document.querySelector('#msm-upgrade #msm-error');
+  if (card.length < 16 || expiry.length < 5 || cvv.length < 3) {
+    if (err) err.textContent = 'Please fill in all card details.';
+    return;
+  }
+  const paymentRef = `TEST-${Date.now()}-${Math.random().toString(36).slice(2,8).toUpperCase()}`;
+  try {
+    const r = await fetch('/api/subscription/upgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tier: msmSelectedUpgradeTier, paymentRef }) });
+    const data = await r.json();
+    if (!r.ok) { if (err) err.textContent = data.error ?? 'Upgrade failed.'; return; }
+    currentUserTier = msmSelectedUpgradeTier;
+    await loadSubscription();
+    closeManageSubModal();
+  } catch (e) { if (err) err.textContent = 'Upgrade failed. Please try again.'; }
+}
+
+function showMsmDowngrade() {
+  msmSelectedDowngradeTier = null;
+  const container = document.getElementById('msm-downgrade-tiers');
+  if (!container || !currentSubData) return;
+  container.innerHTML = '';
+  const myOrder = TIER_ORDER[currentSubData.tier] ?? 0;
+  const noticeEl = document.getElementById('msm-downgrade-notice');
+  for (const [key, label] of [['starter','Starter — $59/mo'],['standard','Standard — $99/mo']]) {
+    if ((TIER_ORDER[key] ?? 0) >= myOrder) continue;
+    const btn = document.createElement('button');
+    btn.textContent = label;
+    btn.dataset.tier = key;
+    btn.style.cssText = 'width:100%;padding:0.65rem 1rem;border:1.5px solid var(--border);border-radius:8px;font-size:0.875rem;text-align:left;cursor:pointer;background:#fff;font-family:inherit;transition:border-color 0.15s;';
+    btn.onclick = () => {
+      container.querySelectorAll('button').forEach(b => { b.style.borderColor = 'var(--border)'; b.style.background = '#fff'; });
+      btn.style.borderColor = 'var(--brand)';
+      btn.style.background = '#faf5ff';
+      msmSelectedDowngradeTier = key;
+      if (noticeEl && currentSubData.tier_expires_at) {
+        const d = new Date(currentSubData.tier_expires_at).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
+        noticeEl.textContent = `Your current plan stays active until ${d}. The downgrade takes effect at your next renewal.`;
+      }
+    };
+    container.appendChild(btn);
+  }
+  switchMsmView('downgrade');
+}
+
+async function submitMsmDowngrade() {
+  if (!msmSelectedDowngradeTier) {
+    const err = document.querySelector('#msm-downgrade #msm-error');
+    if (err) err.textContent = 'Please select a plan.';
+    return;
+  }
+  const err = document.querySelector('#msm-downgrade #msm-error');
+  try {
+    const r = await fetch('/api/subscription/downgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tier: msmSelectedDowngradeTier }) });
+    const data = await r.json();
+    if (!r.ok) { if (err) err.textContent = data.error ?? 'Downgrade failed.'; return; }
+    await loadSubscription();
+    closeManageSubModal();
+  } catch (e) { if (err) err.textContent = 'Downgrade failed. Please try again.'; }
+}
+
+function showMsmCancel() {
+  const msgEl = document.getElementById('msm-cancel-msg');
+  if (msgEl && currentSubData?.tier_expires_at) {
+    const d = new Date(currentSubData.tier_expires_at).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
+    msgEl.textContent = `Your subscription will remain active until ${d}. You won't be charged again after that. Are you sure you want to cancel?`;
+  }
+  msmCancelledConfirmed = false;
+  switchMsmView('cancel-step1');
+}
+
+function msmCancelStep2() {
+  msmCancelledConfirmed = true;
+  switchMsmView('cancel-step2');
+}
+
+async function submitCancel(unpublishNow) {
+  const err = document.querySelector('#msm-cancel-step2 #msm-error');
+  try {
+    const r = await fetch('/api/subscription/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unpublishNow }) });
+    const data = await r.json();
+    if (!r.ok) { if (err) err.textContent = data.error ?? 'Cancellation failed.'; return; }
+    await loadSubscription();
+    if (unpublishNow) {
+      // Refresh my sites list to reflect unpublished status
+      const sitesRes = await fetch('/api/my-sites');
+      if (sitesRes.ok) { const sd = await sitesRes.json(); mySites = sd.sites; renderMySites(sd); }
+    }
+    closeManageSubModal();
+  } catch (e) { if (err) err.textContent = 'Cancellation failed. Please try again.'; }
+}
+
+function showResumeModal() {
+  const descEl = document.getElementById('msm-resume-desc');
+  if (descEl && currentSubData) {
+    const price = TIER_PRICES[currentSubData.tier] ?? 59;
+    descEl.textContent = `Resubscribe to the ${TIER_LABELS_MAP[currentSubData.tier] ?? currentSubData.tier} plan at $${price}/month. Your billing cycle will restart today.`;
+  }
+  ['msm-resume-card','msm-resume-expiry','msm-resume-cvv'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  document.getElementById('manage-sub-modal').style.display = 'flex';
+  switchMsmView('resume');
+}
+
+async function submitMsmResume() {
+  const card = document.getElementById('msm-resume-card')?.value.replace(/\s/g,'') ?? '';
+  const expiry = document.getElementById('msm-resume-expiry')?.value ?? '';
+  const cvv = document.getElementById('msm-resume-cvv')?.value ?? '';
+  const err = document.querySelector('#msm-resume #msm-error');
+  if (card.length < 16 || expiry.length < 5 || cvv.length < 3) {
+    if (err) err.textContent = 'Please fill in all card details.';
+    return;
+  }
+  const paymentRef = `TEST-${Date.now()}-${Math.random().toString(36).slice(2,8).toUpperCase()}`;
+  try {
+    const r = await fetch('/api/subscription/resume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentRef }) });
+    const data = await r.json();
+    if (!r.ok) { if (err) err.textContent = data.error ?? 'Resubscription failed.'; return; }
+    if (data.tier) currentUserTier = data.tier;
+    await loadSubscription();
+    // Re-enable inputs
+    const hintInput = document.getElementById('hint-input');
+    const hintBtn = document.getElementById('hint-btn');
+    if (hintInput) hintInput.disabled = false;
+    if (hintBtn) hintBtn.disabled = false;
+    closeManageSubModal();
+  } catch (e) { if (err) err.textContent = 'Resubscription failed. Please try again.'; }
+}
+
+async function toggleSubAutopay(el) {
+  const track = document.getElementById('msm-autopay-track');
+  const thumb = document.getElementById('msm-autopay-thumb');
+  if (track) track.style.background = el.checked ? 'var(--brand)' : '#d1d5db';
+  if (thumb) thumb.style.left = el.checked ? '18px' : '2px';
+  try {
+    await fetch('/api/subscription/autopay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ autopay: el.checked }) });
+    await loadSubscription();
+    renderMsmMain();
+  } catch (_) {}
+}
+
+// ── Hosting activation modal ──────────────────────────────────────────────────
 
 function showHostingPrompt(siteName) {
   currentPublishedSiteName = siteName;
@@ -1768,6 +2157,118 @@ async function submitHostingPayment() {
   }
 }
 </script>
+
+<!-- ── Manage subscription modal ── -->
+<div id="manage-sub-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:9999;flex-direction:column;align-items:center;justify-content:center;padding:1.5rem;overflow-y:auto;">
+  <div style="background:#fff;border-radius:14px;padding:2rem;width:100%;max-width:420px;position:relative;">
+    <button onclick="closeManageSubModal()" style="position:absolute;top:1rem;right:1rem;background:none;border:none;font-size:1.25rem;cursor:pointer;color:#9ca3af;line-height:1;">×</button>
+
+    <!-- Main view -->
+    <div id="msm-main">
+      <div style="font-size:1.1rem;font-weight:700;margin-bottom:1.25rem;">Manage Subscription</div>
+      <div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:1rem;margin-bottom:1.25rem;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;">
+          <span id="msm-main-tier" style="font-weight:600;font-size:0.9rem;"></span>
+          <span id="msm-main-status" style="font-size:0.7rem;font-weight:700;padding:2px 8px;border-radius:99px;text-transform:uppercase;"></span>
+        </div>
+        <div id="msm-main-expires" style="font-size:0.8rem;color:#6b7280;margin-bottom:0.75rem;"></div>
+        <div style="display:flex;align-items:center;gap:0.5rem;font-size:0.82rem;">
+          <span style="color:#6b7280;">Auto-renew</span>
+          <label style="position:relative;display:inline-block;width:36px;height:20px;cursor:pointer;">
+            <input type="checkbox" id="msm-autopay-toggle" onchange="toggleSubAutopay(this)" style="opacity:0;width:0;height:0;position:absolute;">
+            <span id="msm-autopay-track" style="position:absolute;inset:0;background:#d1d5db;border-radius:99px;transition:background 0.2s;"></span>
+            <span id="msm-autopay-thumb" style="position:absolute;top:2px;left:2px;width:16px;height:16px;background:#fff;border-radius:50%;transition:left 0.2s;box-shadow:0 1px 3px rgba(0,0,0,0.2);"></span>
+          </label>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:0.5rem;">
+        <button id="msm-upgrade-btn" onclick="showMsmUpgrade()" style="width:100%;padding:0.65rem;background:var(--brand);color:#fff;border:none;border-radius:8px;font-size:0.875rem;font-weight:600;cursor:pointer;font-family:inherit;">Upgrade plan</button>
+        <button id="msm-downgrade-btn" onclick="showMsmDowngrade()" style="width:100%;padding:0.65rem;background:none;border:1.5px solid var(--border);border-radius:8px;font-size:0.875rem;color:var(--text-muted);cursor:pointer;font-family:inherit;">Downgrade plan</button>
+        <button id="msm-cancel-btn" onclick="showMsmCancel()" style="width:100%;padding:0.65rem;background:none;border:1.5px solid #fecaca;border-radius:8px;font-size:0.875rem;color:#dc2626;cursor:pointer;font-family:inherit;">Cancel subscription</button>
+      </div>
+    </div>
+
+    <!-- Upgrade view -->
+    <div id="msm-upgrade" style="display:none;">
+      <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1.25rem;">
+        <button onclick="switchMsmView('main')" style="background:none;border:none;cursor:pointer;color:#9ca3af;font-size:1rem;padding:0;line-height:1;">←</button>
+        <span style="font-size:1.1rem;font-weight:700;">Upgrade Plan</span>
+      </div>
+      <div style="font-size:0.7rem;font-weight:700;letter-spacing:0.08em;color:#ef4444;background:#fef2f2;border:1px solid #fecaca;padding:3px 10px;border-radius:99px;display:inline-block;margin-bottom:1rem;">TEST PAYMENT — No real charge</div>
+      <div id="msm-upgrade-tiers" style="display:flex;flex-direction:column;gap:0.5rem;margin-bottom:1.25rem;"></div>
+      <div style="margin-bottom:0.875rem;">
+        <label style="font-size:0.78rem;color:#6b7280;display:block;margin-bottom:0.3rem;">Card number</label>
+        <input id="msm-upgrade-card" type="text" placeholder="1234 5678 9012 3456" maxlength="19" oninput="formatHostingCard(this)" style="width:100%;padding:0.6rem 0.8rem;border:1px solid #d1d5db;border-radius:7px;font-size:0.9rem;font-family:monospace;letter-spacing:0.08em;outline:none;" />
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;margin-bottom:1rem;">
+        <div>
+          <label style="font-size:0.78rem;color:#6b7280;display:block;margin-bottom:0.3rem;">Expiry (MM/YY)</label>
+          <input id="msm-upgrade-expiry" type="text" placeholder="12/28" maxlength="5" oninput="formatHostingExpiry(this)" style="width:100%;padding:0.6rem 0.8rem;border:1px solid #d1d5db;border-radius:7px;font-size:0.9rem;outline:none;" />
+        </div>
+        <div>
+          <label style="font-size:0.78rem;color:#6b7280;display:block;margin-bottom:0.3rem;">CVV</label>
+          <input id="msm-upgrade-cvv" type="text" placeholder="123" maxlength="4" style="width:100%;padding:0.6rem 0.8rem;border:1px solid #d1d5db;border-radius:7px;font-size:0.9rem;outline:none;" />
+        </div>
+      </div>
+      <div id="msm-error" style="color:#ef4444;font-size:0.8rem;min-height:1.2em;margin-bottom:0.5rem;text-align:center;"></div>
+      <button onclick="submitMsmUpgrade()" style="width:100%;padding:0.75rem;background:#7c3aed;color:#fff;border:none;border-radius:8px;font-size:0.95rem;font-weight:600;cursor:pointer;font-family:inherit;">Pay & Upgrade</button>
+    </div>
+
+    <!-- Downgrade view -->
+    <div id="msm-downgrade" style="display:none;">
+      <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1.25rem;">
+        <button onclick="switchMsmView('main')" style="background:none;border:none;cursor:pointer;color:#9ca3af;font-size:1rem;padding:0;line-height:1;">←</button>
+        <span style="font-size:1.1rem;font-weight:700;">Downgrade Plan</span>
+      </div>
+      <div id="msm-downgrade-tiers" style="display:flex;flex-direction:column;gap:0.5rem;margin-bottom:1rem;"></div>
+      <div id="msm-downgrade-notice" style="font-size:0.82rem;color:#6b7280;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:0.75rem;margin-bottom:1rem;"></div>
+      <div id="msm-error" style="color:#ef4444;font-size:0.8rem;min-height:1.2em;margin-bottom:0.5rem;text-align:center;"></div>
+      <button onclick="submitMsmDowngrade()" style="width:100%;padding:0.75rem;background:#6b7280;color:#fff;border:none;border-radius:8px;font-size:0.95rem;font-weight:600;cursor:pointer;font-family:inherit;">Schedule Downgrade</button>
+    </div>
+
+    <!-- Cancel step 1 -->
+    <div id="msm-cancel-step1" style="display:none;">
+      <div style="font-size:1.1rem;font-weight:700;margin-bottom:0.75rem;">Cancel Subscription?</div>
+      <p id="msm-cancel-msg" style="font-size:0.85rem;color:#6b7280;margin-bottom:1.25rem;"></p>
+      <div id="msm-error" style="color:#ef4444;font-size:0.8rem;min-height:1.2em;margin-bottom:0.5rem;text-align:center;"></div>
+      <button onclick="msmCancelStep2()" style="width:100%;padding:0.75rem;background:#dc2626;color:#fff;border:none;border-radius:8px;font-size:0.95rem;font-weight:600;cursor:pointer;font-family:inherit;">Yes, cancel</button>
+      <button onclick="switchMsmView('main')" style="width:100%;padding:0.6rem;margin-top:0.5rem;background:none;border:1px solid #e5e7eb;border-radius:8px;font-size:0.875rem;color:#6b7280;cursor:pointer;font-family:inherit;">Keep subscription</button>
+    </div>
+
+    <!-- Cancel step 2 -->
+    <div id="msm-cancel-step2" style="display:none;">
+      <div style="font-size:1.1rem;font-weight:700;margin-bottom:0.75rem;">What about your sites?</div>
+      <p style="font-size:0.85rem;color:#6b7280;margin-bottom:1.25rem;">Your subscription is cancelled. What would you like to do with your published sites?</p>
+      <div id="msm-error" style="color:#ef4444;font-size:0.8rem;min-height:1.2em;margin-bottom:0.5rem;text-align:center;"></div>
+      <button onclick="submitCancel(false)" style="width:100%;padding:0.75rem;background:var(--brand);color:#fff;border:none;border-radius:8px;font-size:0.875rem;font-weight:600;cursor:pointer;font-family:inherit;margin-bottom:0.5rem;">Keep sites up until expiry</button>
+      <button onclick="submitCancel(true)" style="width:100%;padding:0.65rem;background:none;border:1.5px solid #fecaca;border-radius:8px;font-size:0.875rem;color:#dc2626;cursor:pointer;font-family:inherit;">Unpublish my sites now</button>
+    </div>
+
+    <!-- Resume view -->
+    <div id="msm-resume" style="display:none;">
+      <div style="font-size:1.1rem;font-weight:700;margin-bottom:0.5rem;">Resubscribe</div>
+      <p id="msm-resume-desc" style="font-size:0.85rem;color:#6b7280;margin-bottom:1rem;"></p>
+      <div style="font-size:0.7rem;font-weight:700;letter-spacing:0.08em;color:#ef4444;background:#fef2f2;border:1px solid #fecaca;padding:3px 10px;border-radius:99px;display:inline-block;margin-bottom:1rem;">TEST PAYMENT — No real charge</div>
+      <div style="margin-bottom:0.875rem;">
+        <label style="font-size:0.78rem;color:#6b7280;display:block;margin-bottom:0.3rem;">Card number</label>
+        <input id="msm-resume-card" type="text" placeholder="1234 5678 9012 3456" maxlength="19" oninput="formatHostingCard(this)" style="width:100%;padding:0.6rem 0.8rem;border:1px solid #d1d5db;border-radius:7px;font-size:0.9rem;font-family:monospace;letter-spacing:0.08em;outline:none;" />
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;margin-bottom:1rem;">
+        <div>
+          <label style="font-size:0.78rem;color:#6b7280;display:block;margin-bottom:0.3rem;">Expiry (MM/YY)</label>
+          <input id="msm-resume-expiry" type="text" placeholder="12/28" maxlength="5" oninput="formatHostingExpiry(this)" style="width:100%;padding:0.6rem 0.8rem;border:1px solid #d1d5db;border-radius:7px;font-size:0.9rem;outline:none;" />
+        </div>
+        <div>
+          <label style="font-size:0.78rem;color:#6b7280;display:block;margin-bottom:0.3rem;">CVV</label>
+          <input id="msm-resume-cvv" type="text" placeholder="123" maxlength="4" style="width:100%;padding:0.6rem 0.8rem;border:1px solid #d1d5db;border-radius:7px;font-size:0.9rem;outline:none;" />
+        </div>
+      </div>
+      <div id="msm-error" style="color:#ef4444;font-size:0.8rem;min-height:1.2em;margin-bottom:0.5rem;text-align:center;"></div>
+      <button onclick="submitMsmResume()" style="width:100%;padding:0.75rem;background:#7c3aed;color:#fff;border:none;border-radius:8px;font-size:0.95rem;font-weight:600;cursor:pointer;font-family:inherit;">Pay & Resubscribe</button>
+    </div>
+
+  </div>
+</div>
 
 <!-- ── Hosting activation modal ── -->
 <div id="hosting-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:9999;flex-direction:column;align-items:center;justify-content:center;padding:1.5rem;overflow-y:auto;">
