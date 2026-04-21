@@ -717,6 +717,7 @@ class Session {
     this.cancelled = false; // explicit user cancel — build checks this, not aborted
     this.eventBuffer = []; // events queued while client is disconnected
     this.busy = false;
+    this.buildFailed = false; // prevents auto-retry storm when deferred build errors
     // EU state
     this.euHistory = [];
     this.euHistorySnapshots = [];
@@ -1911,7 +1912,7 @@ async function loadOrCreateChatSession(session, specificId = null) {
           session.busy = true;
           console.log(`[WS] Resuming build from step '${session.euBuildStep}' for session ${existing.id}`);
           runEuBuild(session, genId, session.euBuildStep)
-            .catch((e) => { console.error("[WS] Resume build error:", e); session.euError(e.message); });
+            .catch((e) => { console.error("[WS] Resume build error:", e); session.buildFailed = true; session.euError(e.message); });
         } else {
           const lastMsg = session.euHistory[session.euHistory.length - 1];
           if (lastMsg?.role === "assistant") {
@@ -1931,7 +1932,15 @@ async function loadOrCreateChatSession(session, specificId = null) {
               session.busy = true;
               runEuConversation(session, existing.event_hint ?? "", genId, answeredCount, pendingParsed)
                 .then(() => { if (!session.aborted && session.euGenId === genId) return runEuBuild(session, genId); })
-                .catch((e) => { console.error("[WS] Resume conversation error:", e); session.euError(e.message); });
+                .catch((e) => { console.error("[WS] Resume conversation error:", e); session.buildFailed = true; session.euError(e.message); });
+            } else if (session.euContext) {
+              // Conversation is complete but the build was never triggered (tab closed between
+              // conversation finish and build start) — kick it off now
+              const genId = ++session.euGenId;
+              session.busy = true;
+              console.log(`[WS] Triggering deferred build for session ${existing.id}`);
+              runEuBuild(session, genId)
+                .catch((e) => { console.error("[WS] Deferred build error:", e); session.buildFailed = true; session.euError(e.message); });
             }
           }
         }
@@ -2128,7 +2137,7 @@ Rules: date_display must be a real string — use "Date TBA" if unknown, NEVER l
         trackUsage(session.chatSessionId, session.userId, 'build_brand_brief', brandUsage, brandModel, null, brandProvider).catch(() => {});
         eventBrief = safeParseJSON(brandRaw);
         if (eventBrief) break;
-      } catch { if (attempt === 2) throw new Error("Failed to create brand brief"); }
+      } catch (e) { console.error(`[build] Brand brief attempt ${attempt} failed:`, e?.message ?? e); if (attempt === 2) throw new Error("Failed to create brand brief"); }
     }
     if (session.cancelled) return;
     if (genId !== undefined && session.euGenId !== genId) return;
@@ -3525,15 +3534,43 @@ wss.on("connection", (ws, req) => {
   let session;
   const existingSession = activeSessions.get(userId);
   if (existingSession) {
-    // Build is running in background — reattach to the same session
+    // Reattach new socket to the existing in-memory session
     existingSession.ws = ws;
     existingSession.aborted = false;
     session = existingSession;
-    console.log("[WS] Reattached to active build session for user", userId);
+    console.log("[WS] Reattached to active session for user", userId);
+    // Re-register the close handler on the new socket so future disconnects
+    // still set aborted and persist state (the old socket's handler is gone)
+    ws.on("close", () => {
+      session.aborted = true;
+      session.ws = null;
+      if (session.chatSessionId) session._persistState().catch(() => {});
+      if (session._resolve) { session._resolve(null); session._resolve = null; }
+      if (session._euResolve) { session._euResolve(null); session._euResolve = null; }
+    });
     // Flush buffered events so client catches up on missed progress
     for (const evt of session.eventBuffer) ws.send(JSON.stringify(evt));
     session.eventBuffer = [];
     session.send({ type: "capabilities", claudeAvailable: !!anthropic });
+    // If the build was interrupted or never triggered, resume/start it now.
+    // Skip if a previous auto-resume already failed (avoids reconnect retry storms).
+    if (!session.busy && !session.buildFailed) {
+      if (session.euBuildStep) {
+        // Mid-build abort on tab-close — resume from the last checkpoint
+        const genId = ++session.euGenId;
+        session.busy = true;
+        console.log(`[WS] Resuming interrupted build from step '${session.euBuildStep}' for user ${userId}`);
+        runEuBuild(session, genId, session.euBuildStep)
+          .catch((e) => { console.error("[WS] Resume build error:", e); session.buildFailed = true; session.euError(e.message); });
+      } else if (session.euContext) {
+        // Conversation done but build never started (tab closed between conversation end and build start)
+        const genId = ++session.euGenId;
+        session.busy = true;
+        console.log(`[WS] Triggering deferred build for user ${userId}`);
+        runEuBuild(session, genId)
+          .catch((e) => { console.error("[WS] Deferred build error:", e); session.buildFailed = true; session.euError(e.message); });
+      }
+    }
   } else {
     session = new Session(ws, userId, userRole);
     // Tell client what providers are available
@@ -3638,6 +3675,7 @@ wss.on("connection", (ws, req) => {
     if (msg.type === "eu-start") {
       if (!msg.eventHint?.trim()) return session.euError("Please describe your event first.");
       session.euEventHint = msg.eventHint.trim();
+      session.buildFailed = false;
       if (!session.euGenId) session.euGenId = 0;
       const newGenId = ++session.euGenId;
       session.busy = true;
