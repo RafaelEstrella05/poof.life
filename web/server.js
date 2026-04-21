@@ -647,6 +647,31 @@ async function normalizeImage(img) {
 
 // ── Email notifications ────────────────────────────────────────────────────────
 
+async function sendVerificationEmail(toEmail, code) {
+  if (!BREVO_API_KEY) return;
+  try {
+    await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": BREVO_API_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sender: { name: "poof.life", email: BREVO_SENDER_EMAIL },
+        to: [{ email: toEmail }],
+        subject: "poof.life — verify your email",
+        htmlContent: `
+          <div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:2rem;">
+            <h2 style="color:#5b21b6;margin-bottom:1rem;">Verify your email</h2>
+            <p style="margin-bottom:1.5rem;">Enter this code to complete your poof.life account setup:</p>
+            <div style="font-size:2.25rem;font-weight:800;letter-spacing:0.6rem;color:#5b21b6;text-align:center;padding:1.25rem;background:#f3f0ff;border-radius:10px;margin-bottom:1.5rem;">${code}</div>
+            <p style="color:#6b7280;font-size:0.875rem;">This code expires in <strong>5 minutes</strong>. If you didn't create a poof.life account, you can ignore this email.</p>
+          </div>
+        `,
+      }),
+    });
+  } catch (err) {
+    console.error("[brevo] Failed to send verification email:", err.message);
+  }
+}
+
 async function sendBuildNotificationEmail(userId, siteUrl, siteName) {
   if (!BREVO_API_KEY) return;
   try {
@@ -2447,30 +2472,129 @@ app.use(express.static(path.join(__dirname, "public"), { index: false }));
 
 // ── Auth routes ────────────────────────────────────────────────────────────────
 
-app.post("/api/auth/signup", async (req, res) => {
+// Step 1: validate credentials, send verification email
+app.post("/api/auth/initiate-verification", async (req, res) => {
   try {
-    const { email, username, password, tier, paymentRef } = req.body ?? {};
+    const { email, username, password } = req.body ?? {};
     if (!email?.trim() || !username?.trim() || !password) {
       return res.status(400).json({ error: "email, username and password are required" });
     }
     if (password.length < 8) return res.status(400).json({ error: "Password must be at least 8 characters" });
-    const selectedTier = tier && TIERS[tier] ? tier : "starter";
-    if (!paymentRef?.trim()) return res.status(400).json({ error: "Payment reference is required" });
+
+    const normalEmail = email.trim().toLowerCase();
+    const normalUsername = username.trim();
 
     const existing = await queryOne(
       `SELECT id FROM users WHERE email = $1 OR username = $2`,
-      [email.trim().toLowerCase(), username.trim()]
+      [normalEmail, normalUsername]
     );
     if (existing) return res.status(409).json({ error: "Email or username already taken" });
 
+    const pendingToken = await queryOne(
+      `SELECT attempts FROM email_verification_tokens WHERE email = $1`,
+      [normalEmail]
+    );
+    if (pendingToken && pendingToken.attempts >= 3) {
+      return res.status(429).json({ error: "Maximum resend attempts reached. Please wait and try again later." });
+    }
+
     const hash = await bcrypt.hash(password, 12);
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+
+    await queryOne(
+      `INSERT INTO email_verification_tokens (email, code, data, attempts, expires_at)
+       VALUES ($1, $2, $3, 0, now() + INTERVAL '5 minutes')
+       ON CONFLICT (email) DO UPDATE
+         SET code = EXCLUDED.code,
+             data = EXCLUDED.data,
+             attempts = 0,
+             expires_at = now() + INTERVAL '5 minutes'
+       RETURNING id`,
+      [normalEmail, code, JSON.stringify({ username: normalUsername, password_hash: hash })]
+    );
+
+    await sendVerificationEmail(normalEmail, code);
+    res.json({ ok: true, pending: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Step 2: verify code — stores credentials in session, no user created yet
+app.post("/api/auth/verify-email", async (req, res) => {
+  try {
+    const { email, code } = req.body ?? {};
+    if (!email?.trim() || !code?.trim()) {
+      return res.status(400).json({ error: "email and code are required" });
+    }
+    const normalEmail = email.trim().toLowerCase();
+
+    const token = await queryOne(
+      `SELECT id, code, data, expires_at FROM email_verification_tokens WHERE email = $1`,
+      [normalEmail]
+    );
+    if (!token) return res.status(400).json({ error: "No pending verification for this email" });
+    if (new Date(token.expires_at) < new Date()) {
+      return res.status(410).json({ error: "Code expired. Request a new one." });
+    }
+    if (token.code !== code.trim()) {
+      return res.status(400).json({ error: "Invalid code" });
+    }
+
+    await queryOne(`DELETE FROM email_verification_tokens WHERE email = $1`, [normalEmail]);
+
+    req.session.pendingSignup = { email: normalEmail, username: token.data.username, password_hash: token.data.password_hash };
+    req.session.save((err) => {
+      if (err) return res.status(500).json({ error: "Session save failed" });
+      res.json({ ok: true, verified: true });
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/api/auth/resend-verification", async (req, res) => {
+  try {
+    const { email } = req.body ?? {};
+    if (!email?.trim()) return res.status(400).json({ error: "email is required" });
+    const normalEmail = email.trim().toLowerCase();
+
+    const token = await queryOne(
+      `SELECT id, attempts FROM email_verification_tokens WHERE email = $1`,
+      [normalEmail]
+    );
+    if (!token) return res.status(400).json({ error: "No pending verification for this email" });
+    if (token.attempts >= 3) return res.status(429).json({ error: "Maximum resend attempts reached" });
+
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const updated = await queryOne(
+      `UPDATE email_verification_tokens
+       SET code = $1, attempts = attempts + 1, expires_at = now() + INTERVAL '5 minutes'
+       WHERE email = $2
+       RETURNING attempts`,
+      [code, normalEmail]
+    );
+
+    await sendVerificationEmail(normalEmail, code);
+    res.json({ ok: true, attemptsLeft: 3 - updated.attempts });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Step 4: create account after tier selection and payment
+app.post("/api/auth/signup", async (req, res) => {
+  try {
+    const pending = req.session.pendingSignup;
+    if (!pending?.email) return res.status(400).json({ error: "Email not verified. Please complete email verification first." });
+
+    const { tier, paymentRef } = req.body ?? {};
+    const selectedTier = tier && TIERS[tier] ? tier : "starter";
+    if (!paymentRef?.trim()) return res.status(400).json({ error: "Payment reference is required" });
+
     const user = await queryOne(
       `INSERT INTO users (email, username, password_hash, role, tier, tier_purchased_at, tier_payment_ref,
                           tier_amount_usd, tier_expires_at, subscription_status)
        VALUES ($1, $2, $3, 'user', $4, now(), $5, $6, now() + INTERVAL '30 days', 'active')
        RETURNING id, email, username, role, tier`,
-      [email.trim().toLowerCase(), username.trim(), hash, selectedTier, paymentRef.trim(), TIERS[selectedTier].price]
+      [pending.email, pending.username, pending.password_hash, selectedTier, paymentRef.trim(), TIERS[selectedTier].price]
     );
+
+    delete req.session.pendingSignup;
     req.session.userId = user.id;
     req.session.role = user.role;
     req.session.tier = user.tier;

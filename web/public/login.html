@@ -277,6 +277,60 @@
       font-family: monospace;
       letter-spacing: 0.1em;
     }
+
+    /* OTP verification */
+    .verify-heading {
+      text-align: center;
+      font-size: 1.05rem;
+      font-weight: 700;
+      margin-bottom: 0.35rem;
+    }
+    .verify-subtitle {
+      text-align: center;
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      margin-bottom: 1.5rem;
+      line-height: 1.5;
+    }
+    .otp-boxes {
+      display: flex;
+      gap: 0.5rem;
+      justify-content: center;
+      margin-bottom: 1rem;
+    }
+    .otp-boxes input {
+      width: 46px;
+      height: 54px;
+      text-align: center;
+      font-size: 1.4rem;
+      font-weight: 700;
+      padding: 0;
+      border-radius: 8px;
+      caret-color: var(--accent);
+    }
+    .verify-timer {
+      text-align: center;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin-bottom: 0.25rem;
+    }
+    .verify-timer.expired { color: var(--error); }
+    .resend-area {
+      text-align: center;
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      margin-top: 0.5rem;
+    }
+    .resend-btn {
+      background: none;
+      border: none;
+      color: var(--accent);
+      cursor: pointer;
+      font-size: 0.82rem;
+      padding: 0;
+      text-decoration: underline;
+    }
+    .resend-btn:disabled { color: var(--text-muted); cursor: not-allowed; text-decoration: none; }
   </style>
 </head>
 <body>
@@ -304,11 +358,12 @@
     </form>
 
     <!-- ── Signup step 1: credentials ── -->
-    <form class="step" id="signup-step1" onsubmit="goToTierPicker(event)">
+    <form class="step" id="signup-step1" onsubmit="handleInitiateVerification(event)">
       <div class="step-indicator">
-        <div class="step-dot active" id="dot1"></div>
-        <div class="step-dot" id="dot2"></div>
-        <div class="step-dot" id="dot3"></div>
+        <div class="step-dot active"></div>
+        <div class="step-dot"></div>
+        <div class="step-dot"></div>
+        <div class="step-dot"></div>
       </div>
       <div>
         <label for="signup-email">Email</label>
@@ -329,9 +384,10 @@
     <!-- ── Signup step 2: tier picker ── -->
     <div class="step" id="signup-step2">
       <div class="step-indicator">
-        <div class="step-dot done" id="dot1b"></div>
-        <div class="step-dot active" id="dot2b"></div>
-        <div class="step-dot" id="dot3b"></div>
+        <div class="step-dot done"></div>
+        <div class="step-dot done"></div>
+        <div class="step-dot active"></div>
+        <div class="step-dot"></div>
       </div>
       <div style="text-align:center; margin-bottom:1.25rem;">
         <div style="font-size:1rem; font-weight:700; margin-bottom:0.25rem;">Choose your plan</div>
@@ -340,12 +396,13 @@
       <div class="tier-grid" id="tier-grid"><!-- rendered by JS --></div>
       <div class="error-msg" id="signup-error2"></div>
       <button class="submit-btn" id="tier-continue-btn" onclick="goToPayment()">Continue to payment</button>
-      <button class="back-btn" onclick="goBack(1)">Back</button>
+      <button class="back-btn" onclick="goBack(1)">← Start over</button>
     </div>
 
     <!-- ── Signup step 3: simulated payment ── -->
     <div class="step" id="signup-step3">
       <div class="step-indicator">
+        <div class="step-dot done"></div>
         <div class="step-dot done"></div>
         <div class="step-dot done"></div>
         <div class="step-dot active"></div>
@@ -369,7 +426,36 @@
       </div>
       <div class="error-msg" id="signup-error3"></div>
       <button class="submit-btn" id="pay-btn" onclick="handlePayAndSignup()">Pay & Create Account</button>
-      <button class="back-btn" onclick="goBack(2)">Back</button>
+      <button class="back-btn" onclick="goBack(3)">Back</button>
+    </div>
+
+    <!-- ── Signup step 4: email verification ── -->
+    <div class="step" id="signup-step4">
+      <div class="step-indicator">
+        <div class="step-dot done"></div>
+        <div class="step-dot active"></div>
+        <div class="step-dot"></div>
+        <div class="step-dot"></div>
+      </div>
+      <div class="verify-heading">Check your email</div>
+      <div class="verify-subtitle">
+        We sent a 6-digit code to<br><strong id="verify-email-display"></strong>
+      </div>
+      <div class="otp-boxes" id="otp-boxes">
+        <input class="otp-input" id="otp-0" type="text" inputmode="numeric" maxlength="1" autocomplete="one-time-code" />
+        <input class="otp-input" id="otp-1" type="text" inputmode="numeric" maxlength="1" />
+        <input class="otp-input" id="otp-2" type="text" inputmode="numeric" maxlength="1" />
+        <input class="otp-input" id="otp-3" type="text" inputmode="numeric" maxlength="1" />
+        <input class="otp-input" id="otp-4" type="text" inputmode="numeric" maxlength="1" />
+        <input class="otp-input" id="otp-5" type="text" inputmode="numeric" maxlength="1" />
+      </div>
+      <div class="verify-timer" id="verify-timer">Expires in 5:00</div>
+      <div class="error-msg" id="verify-error"></div>
+      <button class="submit-btn" id="verify-btn" onclick="handleVerify()">Verify</button>
+      <div class="resend-area">
+        <button class="resend-btn" id="resend-btn" disabled onclick="handleResend()">Resend code</button>
+        <span id="resend-status"></span>
+      </div>
     </div>
   </div>
 
@@ -377,6 +463,9 @@
     // ── State ──────────────────────────────────────────────────────────────────
     let selectedTier = 'standard';
     let tiersConfig = null;
+    let pendingEmail = '';
+    let verifyTimerInterval = null;
+    let resendEnableTimeout = null;
 
     const TIER_ORDER = ['starter', 'standard', 'premium'];
     const TIER_LABELS = { starter: 'Starter', standard: 'Standard', premium: 'Premium' };
@@ -432,13 +521,15 @@
       return '/create';
     }
 
+    // Logical order: credentials(1) → OTP(2) → tier(3) → payment(4)
+    const STEP_IDS = ['signup-step1', 'signup-step4', 'signup-step2', 'signup-step3'];
+
     function switchTab(tab) {
       document.querySelectorAll('.tab-btn').forEach((b, i) => {
         b.classList.toggle('active', (i === 0) === (tab === 'login'));
       });
       document.getElementById('login-form').classList.toggle('active', tab === 'login');
-      // When switching to signup, always show step 1
-      ['signup-step1','signup-step2','signup-step3'].forEach(id => {
+      STEP_IDS.forEach(id => {
         document.getElementById(id).classList.toggle('active', tab === 'signup' && id === 'signup-step1');
       });
       document.getElementById('main-card').classList.remove('wide');
@@ -448,25 +539,52 @@
 
     function showStep(n) {
       document.getElementById('login-form').classList.remove('active');
-      ['signup-step1','signup-step2','signup-step3'].forEach((id, i) => {
+      STEP_IDS.forEach((id, i) => {
         document.getElementById(id).classList.toggle('active', i + 1 === n);
       });
-      document.getElementById('main-card').classList.toggle('wide', n === 2);
+      document.getElementById('main-card').classList.toggle('wide', n === 3);
     }
 
     function goBack(toStep) {
       showStep(toStep);
     }
 
-    // ── Step 1 → 2 ────────────────────────────────────────────────────────────
-    function goToTierPicker(e) {
+    // ── Step 1 → 2: send verification email ───────────────────────────────────
+    async function handleInitiateVerification(e) {
       e.preventDefault();
-      document.getElementById('signup-error1').textContent = '';
-      if (!tiersConfig) loadTiers();
-      showStep(2);
+      const errEl = document.getElementById('signup-error1');
+      const btn = e.target.querySelector('button[type="submit"]');
+      errEl.textContent = '';
+      btn.disabled = true;
+      btn.textContent = 'Sending code…';
+      try {
+        const res = await fetch('/api/auth/initiate-verification', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email:    document.getElementById('signup-email').value,
+            username: document.getElementById('signup-username').value,
+            password: document.getElementById('signup-password').value,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) { errEl.textContent = data.error ?? 'Could not send verification email'; return; }
+        pendingEmail = document.getElementById('signup-email').value.trim();
+        document.getElementById('verify-email-display').textContent = pendingEmail;
+        document.getElementById('verify-error').textContent = '';
+        showStep(2);
+        startVerifyTimer(5 * 60);
+        scheduleResendEnable();
+        setupOtpBoxes();
+      } catch {
+        errEl.textContent = 'Network error. Please try again.';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Continue';
+      }
     }
 
-    // ── Step 2 → 3 ────────────────────────────────────────────────────────────
+    // ── Step 3 → 4 ────────────────────────────────────────────────────────────
     function goToPayment() {
       document.getElementById('signup-error2').textContent = '';
       if (!tiersConfig) return;
@@ -485,7 +603,7 @@
           <span class="value">$${t.hosting}/mo</span>
         </div>`;
       document.getElementById('pay-btn').textContent = `Pay $${t.price} & Create Account`;
-      showStep(3);
+      showStep(4);
     }
 
     // ── Card input formatters ──────────────────────────────────────────────────
@@ -531,19 +649,10 @@
         const res = await fetch('/api/auth/signup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email:      document.getElementById('signup-email').value,
-            username:   document.getElementById('signup-username').value,
-            password:   document.getElementById('signup-password').value,
-            tier:       selectedTier,
-            paymentRef,
-          }),
+          body: JSON.stringify({ tier: selectedTier, paymentRef }),
         });
         const data = await res.json();
-        if (!res.ok) {
-          errEl.textContent = data.error ?? 'Sign up failed';
-          return;
-        }
+        if (!res.ok) { errEl.textContent = data.error ?? 'Sign up failed'; return; }
         window.location.replace(getNextUrl());
       } catch {
         errEl.textContent = 'Network error. Please try again.';
@@ -551,6 +660,138 @@
         btn.disabled = false;
         const t = tiersConfig?.[selectedTier];
         btn.textContent = t ? `Pay $${t.price} & Create Account` : 'Pay & Create Account';
+      }
+    }
+
+    // ── OTP box setup ──────────────────────────────────────────────────────────
+    function setupOtpBoxes() {
+      const inputs = document.querySelectorAll('.otp-input');
+      inputs.forEach((input, i) => {
+        input.value = '';
+        input.removeEventListener('keydown', input._kd);
+        input.removeEventListener('input', input._inp);
+        input.removeEventListener('paste', input._paste);
+        input.removeEventListener('focus', input._focus);
+
+        input._focus = () => input.select();
+        input._kd = (e) => {
+          if (e.key === 'Backspace' && !input.value && i > 0) inputs[i - 1].focus();
+          if (e.key === 'ArrowLeft' && i > 0) inputs[i - 1].focus();
+          if (e.key === 'ArrowRight' && i < inputs.length - 1) inputs[i + 1].focus();
+        };
+        input._inp = () => {
+          input.value = input.value.replace(/\D/g, '').slice(-1);
+          if (input.value && i < inputs.length - 1) inputs[i + 1].focus();
+        };
+        input._paste = (e) => {
+          e.preventDefault();
+          const pasted = (e.clipboardData.getData('text') || '').replace(/\D/g, '').slice(0, 6);
+          pasted.split('').forEach((ch, j) => { if (inputs[i + j]) inputs[i + j].value = ch; });
+          const nextEmpty = [...inputs].findIndex((el, j) => j >= i && !el.value);
+          (nextEmpty !== -1 ? inputs[nextEmpty] : inputs[inputs.length - 1]).focus();
+        };
+
+        input.addEventListener('focus', input._focus);
+        input.addEventListener('keydown', input._kd);
+        input.addEventListener('input', input._inp);
+        input.addEventListener('paste', input._paste);
+      });
+      inputs[0].focus();
+    }
+
+    // ── Countdown timer ────────────────────────────────────────────────────────
+    function startVerifyTimer(seconds) {
+      clearInterval(verifyTimerInterval);
+      const timerEl = document.getElementById('verify-timer');
+      timerEl.classList.remove('expired');
+      let remaining = seconds;
+
+      function tick() {
+        const m = Math.floor(remaining / 60);
+        const s = String(remaining % 60).padStart(2, '0');
+        timerEl.textContent = `Expires in ${m}:${s}`;
+        if (remaining <= 0) {
+          clearInterval(verifyTimerInterval);
+          timerEl.textContent = 'Code expired. Request a new code.';
+          timerEl.classList.add('expired');
+          document.getElementById('verify-btn').disabled = true;
+        }
+        remaining--;
+      }
+      tick();
+      verifyTimerInterval = setInterval(tick, 1000);
+    }
+
+    // ── Enable resend after 30s ────────────────────────────────────────────────
+    function scheduleResendEnable() {
+      clearTimeout(resendEnableTimeout);
+      const btn = document.getElementById('resend-btn');
+      btn.disabled = true;
+      document.getElementById('resend-status').textContent = '';
+      resendEnableTimeout = setTimeout(() => { btn.disabled = false; }, 30000);
+    }
+
+    // ── Verify submission ──────────────────────────────────────────────────────
+    async function handleVerify() {
+      const inputs = document.querySelectorAll('.otp-input');
+      const code = [...inputs].map(el => el.value).join('');
+      const errEl = document.getElementById('verify-error');
+      const btn = document.getElementById('verify-btn');
+      errEl.textContent = '';
+      if (code.length < 6) { errEl.textContent = 'Enter all 6 digits.'; return; }
+
+      btn.disabled = true;
+      btn.textContent = 'Verifying…';
+      try {
+        const res = await fetch('/api/auth/verify-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: pendingEmail, code }),
+        });
+        const data = await res.json();
+        if (!res.ok) { errEl.textContent = data.error ?? 'Verification failed'; return; }
+        clearInterval(verifyTimerInterval);
+        clearTimeout(resendEnableTimeout);
+        showStep(3);
+        if (!tiersConfig) loadTiers();
+      } catch {
+        errEl.textContent = 'Network error. Please try again.';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Verify';
+      }
+    }
+
+    // ── Resend code ────────────────────────────────────────────────────────────
+    async function handleResend() {
+      const statusEl = document.getElementById('resend-status');
+      const btn = document.getElementById('resend-btn');
+      statusEl.textContent = '';
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/auth/resend-verification', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: pendingEmail }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusEl.textContent = data.error ?? 'Could not resend';
+          return;
+        }
+        startVerifyTimer(5 * 60);
+        setupOtpBoxes();
+        document.getElementById('verify-error').textContent = '';
+        document.getElementById('verify-btn').disabled = false;
+        if (data.attemptsLeft > 0) {
+          statusEl.textContent = ` · ${data.attemptsLeft} resend${data.attemptsLeft === 1 ? '' : 's'} remaining`;
+          scheduleResendEnable();
+        } else {
+          statusEl.textContent = ' · No more resends';
+        }
+      } catch {
+        statusEl.textContent = ' · Network error';
+        btn.disabled = false;
       }
     }
 
