@@ -119,16 +119,18 @@ export function initDeepSeek(apiKey) {
 async function deepseekStream(model, messages, onToken, maxTokens, extended) {
   if (!_deepseek) throw new Error("DEEPSEEK_API_KEY is not set.");
   if (extended) console.warn("[LLM] extended output not supported by DeepSeek — capped at provider max.");
+  const cappedTokens = Math.min(maxTokens, 8192);
+  if (cappedTokens < maxTokens) console.warn(`[LLM] DeepSeek max_tokens capped from ${maxTokens} to ${cappedTokens}.`);
   return withRetry(async () => {
     let full = "";
-    const stream = await _deepseek.chat.completions.create({ model, messages, max_tokens: maxTokens, stream: true });
+    const stream = await _deepseek.chat.completions.create({ model, messages, max_tokens: cappedTokens, stream: true });
     let usage = { input_tokens: 0, output_tokens: 0 };
     for await (const chunk of stream) {
       const delta = chunk.choices[0]?.delta?.content;
       if (delta) { full += delta; onToken?.(delta); }
       if (chunk.usage) usage = { input_tokens: chunk.usage.prompt_tokens ?? 0, output_tokens: chunk.usage.completion_tokens ?? 0 };
     }
-    if (usage.output_tokens > 0 && usage.output_tokens === maxTokens) {
+    if (usage.output_tokens > 0 && usage.output_tokens === cappedTokens) {
       console.warn("[LLM] WARNING: output_tokens === maxTokens — response may be truncated.");
     }
     return { text: full, usage };
