@@ -776,6 +776,8 @@ footer {
 }
 .dot-active   { width:7px;height:7px;border-radius:50%;background:#16a34a;flex-shrink:0; }
 .dot-inactive { width:7px;height:7px;border-radius:50%;background:#d1d5db;flex-shrink:0; }
+.row-deleted td { opacity:0.4; }
+.badge-deleted { background:#fee2e2;color:#dc2626;border-radius:.25rem;padding:.1rem .35rem;font-size:.7rem;font-weight:600;margin-left:.35rem; }
 </style>
 </head>
 <body>
@@ -1085,10 +1087,11 @@ footer {
               <th>Signed up</th>
               <th>Active hosting</th>
               <th>Inactive hosting</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody id="users-tbody">
-            <tr><td colspan="8" class="empty">Loading…</td></tr>
+            <tr><td colspan="9" class="empty">Loading…</td></tr>
           </tbody>
         </table>
       </div>
@@ -2165,15 +2168,16 @@ function renderAnalyticsUsers(rows) {
 // ── Users admin view ───────────────────────────────────────────────────────────
 async function refreshUsers() {
   const tbody = document.getElementById('users-tbody');
-  tbody.innerHTML = '<tr><td colspan="8" class="empty">Loading…</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="9" class="empty">Loading…</td></tr>';
   try {
     const rows = await fetch('/api/admin/users').then(r => r.json());
     if (!Array.isArray(rows) || rows.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="8" class="empty">No users yet.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9" class="empty">No users yet.</td></tr>';
       return;
     }
     const TIER_LABELS = { starter: 'Starter', standard: 'Standard', premium: 'Premium' };
     tbody.innerHTML = rows.map(u => {
+      const isDeleted = !!u.deleted_at;
       const tierKey = u.tier || 'starter';
       const tierLabel = TIER_LABELS[tierKey] || tierKey;
       const tierBadge = `<span class="tier-badge tier-${tierKey}">${tierLabel}</span>`;
@@ -2184,8 +2188,12 @@ async function refreshUsers() {
       const amountPaid = u.tier_amount_usd != null ? `$${Number(u.tier_amount_usd).toFixed(2)}` : '—';
       const activeSites = Number(u.active_sites || 0);
       const inactiveSites = Number(u.inactive_sites || 0);
-      return `<tr>
-        <td class="cell-name">${esc(u.username)}</td>
+      const deletedBadge = isDeleted ? `<span class="badge-deleted">Deleted</span>` : '';
+      const actionCell = isDeleted
+        ? `<span style="color:var(--muted);">—</span>`
+        : `<button class="btn btn-danger btn-sm" onclick="deleteUser('${esc(u.id)}','${esc(u.username)}')">Delete</button>`;
+      return `<tr${isDeleted ? ' class="row-deleted"' : ''}>
+        <td class="cell-name">${esc(u.username)}${deletedBadge}</td>
         <td style="color:var(--muted);font-size:.8125rem;">${esc(u.email)}</td>
         <td>${tierBadge}</td>
         <td style="font-size:.8125rem;color:var(--muted);">${purchasedAt}</td>
@@ -2193,11 +2201,29 @@ async function refreshUsers() {
         <td style="font-size:.8125rem;color:var(--muted);">${signedUp}</td>
         <td><span class="hosting-count"><span class="dot-active"></span>${activeSites} site${activeSites !== 1 ? 's' : ''}</span></td>
         <td><span class="hosting-count"><span class="dot-inactive"></span>${inactiveSites} site${inactiveSites !== 1 ? 's' : ''}</span></td>
+        <td class="cell-actions">${actionCell}</td>
       </tr>`;
     }).join('');
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="8" class="empty">Error: ${esc(e.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="empty">Error: ${esc(e.message)}</td></tr>`;
   }
+}
+
+async function deleteUser(id, username) {
+  openModal(
+    'Delete user account',
+    `Permanently anonymize "${username}"? Their email, username, and password will be erased, their subscription cancelled, and all sites disabled. This cannot be undone.`,
+    'Delete User',
+    async () => {
+      try {
+        const res = await fetch(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error ?? 'Unknown error');
+        toast(`Deleted "${username}"`);
+        refreshUsers();
+      } catch (e) { toast(e.message, 'error'); }
+    }
+  );
 }
 
 // ── Tools ──────────────────────────────────────────────────────────────────────

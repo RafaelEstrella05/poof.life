@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS users (
   tier_next                  TEXT          CHECK (tier_next IN ('starter','standard','premium')),
   subscription_autopay       BOOLEAN       NOT NULL DEFAULT false,
   subscription_cancelled_at  TIMESTAMPTZ,
-  created_at                 TIMESTAMPTZ   NOT NULL DEFAULT now()
+  created_at                 TIMESTAMPTZ   NOT NULL DEFAULT now(),
+  deleted_at                 TIMESTAMPTZ
 );
 -- Upgrade: add tier columns to existing databases
 ALTER TABLE users ADD COLUMN IF NOT EXISTS tier TEXT NOT NULL DEFAULT 'starter' CHECK (tier IN ('starter', 'standard', 'premium'));

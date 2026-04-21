@@ -3190,6 +3190,7 @@ app.get("/api/admin/users", requireAdmin, async (req, res) => {
         u.tier_purchased_at,
         u.tier_amount_usd,
         u.created_at,
+        u.deleted_at,
         COUNT(DISTINCT s.id) FILTER (
           WHERE s.status != 'deleted'
             AND ss_latest.expires_at IS NOT NULL
@@ -3210,9 +3211,40 @@ app.get("/api/admin/users", requireAdmin, async (req, res) => {
       ) ss_latest ON true
       WHERE u.role != 'admin'
       GROUP BY u.id
-      ORDER BY u.created_at DESC
+      ORDER BY u.deleted_at NULLS FIRST, u.created_at DESC
     `);
     res.json(rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Admin: anonymize (delete) user ────────────────────────────────────────────
+app.delete("/api/admin/users/:id", requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const user = await queryOne(`SELECT id, role, deleted_at FROM users WHERE id = $1`, [id]);
+    if (!user) return res.status(404).json({ error: "User not found" });
+    if (user.role === "admin") return res.status(403).json({ error: "Cannot delete admin accounts" });
+    if (user.deleted_at) return res.status(409).json({ error: "User already deleted" });
+
+    await query(
+      `UPDATE users SET
+         email                     = 'deleted-' || id || '@deleted.invalid',
+         username                  = 'deleted-' || id,
+         password_hash             = '',
+         deleted_at                = now(),
+         subscription_status       = 'cancelled',
+         subscription_cancelled_at = now(),
+         tier                      = 'starter',
+         tier_expires_at           = now(),
+         subscription_autopay      = false
+       WHERE id = $1`,
+      [id]
+    );
+    await query(`UPDATE sites SET status = 'deleted' WHERE user_id = $1`, [id]);
+    await query(`DELETE FROM http_sessions WHERE sess->>'userId' = $1`, [id]);
+    activeSessions.delete(id);
+
+    res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -3669,6 +3701,7 @@ async function applyMigrations() {
   await pool.query(`ALTER TABLE site_subscriptions ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ`);
   await pool.query(`CREATE INDEX IF NOT EXISTS users_sub_status_expires_idx ON users (subscription_status, tier_expires_at) WHERE subscription_status IN ('active','cancelled')`);
   await pool.query(`CREATE INDEX IF NOT EXISTS site_subs_status_expires_idx ON site_subscriptions (subscription_status, expires_at) WHERE subscription_status IN ('active','cancelled')`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ`);
 
   console.log("[db] migrations applied");
 }
