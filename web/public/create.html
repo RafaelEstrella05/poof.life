@@ -195,6 +195,18 @@
     .landing-chip { font-size: 0.8rem; color: var(--text-muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 0.3rem 0.75rem; cursor: pointer; transition: all 0.15s; }
     .landing-chip:hover { border-color: var(--brand); color: var(--brand); }
 
+    /* Section suggestion cards */
+    .section-suggestions { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.4rem; }
+    .section-suggestion-card { background: var(--surface); border: 1.5px solid var(--border); border-radius: 12px; padding: 0.65rem 0.9rem; display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
+    .section-suggestion-card .card-text { flex: 1; min-width: 0; }
+    .section-suggestion-card .card-label { font-size: 0.85rem; font-weight: 600; color: var(--text); }
+    .section-suggestion-card .card-desc { font-size: 0.75rem; color: var(--text-muted); margin-top: 0.15rem; line-height: 1.35; }
+    .section-suggestion-card .card-add-btn { font-size: 0.75rem; padding: 0.28rem 0.65rem; border-radius: 999px; background: var(--brand); color: white; border: none; cursor: pointer; white-space: nowrap; font-family: inherit; flex-shrink: 0; transition: background 0.15s; }
+    .section-suggestion-card .card-add-btn:hover { background: var(--brand-dark, #5b21b6); }
+    .suggest-more-sections-btn { font-size: 0.75rem; color: var(--brand); background: none; border: 1.5px solid var(--brand); border-radius: 999px; padding: 0.28rem 0.75rem; cursor: pointer; margin-top: 0.35rem; font-family: inherit; transition: background 0.15s; }
+    .suggest-more-sections-btn:hover { background: var(--brand-light, #ede9fe); }
+    .suggest-more-sections-btn:disabled { opacity: 0.5; cursor: default; }
+
     /* Suggest more button */
     .suggest-more-btn { background: none; border: 1.5px solid var(--border); border-radius: 999px; padding: 0.35rem 0.85rem; font-size: 0.8rem; color: var(--brand); cursor: pointer; font-family: inherit; transition: all 0.15s; margin-top: 0.35rem; display: block; }
     .suggest-more-btn:hover:not(:disabled) { border-color: var(--brand); background: var(--brand-light); }
@@ -559,8 +571,17 @@ function handleMessage(msg) {
     case 'eu-preview-ready':
       setPhase('revision');
       showPreview(msg.previewUrl);
-      addMsg('ai', '✓ Your site is ready! Take a look on the right. You can ask me to make any changes — just describe what you want.');
+      addPreviewReadyMsg(msg.suggestions ?? []);
       document.getElementById('publish-btn').disabled = false;
+      break;
+    case 'eu-section-suggestions': {
+      const wraps = document.querySelectorAll('.section-suggestions-wrap');
+      const latest = wraps[wraps.length - 1];
+      if (latest) renderSectionSuggestions(latest.parentElement, msg.suggestions ?? []);
+      break;
+    }
+    case 'eu-section-skipped':
+      addMsg('ai', 'No problem — skipped. Want to try a different section?');
       break;
     case 'eu-patch-applied':
       setPhase('revision');
@@ -862,6 +883,58 @@ function addMsg(role, html) {
 
 function addUserMsg(text) {
   addMsg('user', escHtml(text));
+}
+
+function renderSectionSuggestions(container, suggestions) {
+  const existing = container.querySelector('.section-suggestions-wrap');
+  if (existing) existing.remove();
+  if (!suggestions.length) return;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'section-suggestions-wrap';
+
+  const hint = document.createElement('div');
+  hint.style.cssText = 'font-size:0.75rem;color:var(--text-muted);margin-top:0.6rem;margin-bottom:0.25rem;';
+  hint.textContent = 'Want to add a section?';
+  wrap.appendChild(hint);
+
+  const list = document.createElement('div');
+  list.className = 'section-suggestions';
+  suggestions.forEach(s => {
+    const card = document.createElement('div');
+    card.className = 'section-suggestion-card';
+    card.innerHTML = `<div class="card-text"><div class="card-label">${s.label}</div><div class="card-desc">${s.description}</div></div><button class="card-add-btn">Add →</button>`;
+    card.querySelector('.card-add-btn').addEventListener('click', () => {
+      card.remove();
+      ws.send(JSON.stringify({ type: 'eu-add-section', suggestion: s }));
+    });
+    list.appendChild(card);
+  });
+  wrap.appendChild(list);
+
+  const moreBtn = document.createElement('button');
+  moreBtn.className = 'suggest-more-sections-btn';
+  moreBtn.textContent = '+ Suggest more sections';
+  moreBtn.addEventListener('click', () => {
+    moreBtn.disabled = true;
+    moreBtn.textContent = 'Finding more...';
+    ws.send(JSON.stringify({ type: 'eu-suggest-more-sections' }));
+  });
+  wrap.appendChild(moreBtn);
+  container.appendChild(wrap);
+}
+
+function addPreviewReadyMsg(suggestions = []) {
+  const messages = document.getElementById('messages');
+  const div = document.createElement('div');
+  div.className = 'msg ai';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = '✓ Your site is ready! Take a look on the right. Ask me to change anything, or add a new section below.';
+  div.appendChild(bubble);
+  if (suggestions.length > 0) renderSectionSuggestions(div, suggestions);
+  messages.appendChild(div);
+  messages.scrollTop = messages.scrollHeight;
 }
 
 function addRevisionDoneMsg(text) {

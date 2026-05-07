@@ -795,7 +795,7 @@ class Session {
   euQuestion(q)       { this.send({ type: "eu-question", question: q }); }
   euAnalyzing(done, total) { this.send({ type: "eu-analyzing", done, total }); }
   euBuilding(step)    { this.send({ type: "eu-building", step }); }
-  euPreviewReady(url) { this.send({ type: "eu-preview-ready", previewUrl: url }); this.busy = false; }
+  euPreviewReady(url, suggestions = []) { this.send({ type: "eu-preview-ready", previewUrl: url, suggestions }); this.busy = false; }
   euPatchApplied(url, usageEventId = null) { this.send({ type: "eu-patch-applied", previewUrl: url, usageEventId }); this.busy = false; }
   euPublished(url)    { this.send({ type: "eu-published", url }); this.busy = false; }
   euError(msg)        { this.send({ type: "eu-error", message: msg }); this.busy = false; }
@@ -1695,11 +1695,23 @@ QUESTION ORDER — follow this priority strictly:
 7. Start time (what time does the event start? Use "radio" with time-of-day options + other=true for custom time)
 8. Location
 9. Sections to include on the website (use "checkbox" type — suggest relevant sections based on the event type)
-10. Guest count / scale
+10. Section follow-ups — after the user answers the sections question, ask a targeted follow-up for each selected section that still has gaps. Ask one at a time:
+   - Schedule / Agenda → "What's on the schedule? (e.g. 7pm doors, 8pm show, 10pm after-party)"
+   - RSVP / Registration → "Do you have an RSVP link, or should I add a placeholder?"
+   - Sponsors / Partners → "Do you have any sponsors or partners to feature? If not, we can skip this section."
+   - Venue / Getting There → "What's the venue address or area? Any parking or transit tips?"
+   - Team Profiles / About the People → "Who should be featured? Just names, or do you have descriptions too?"
+   - Prizes / Awards → "What are the prizes or awards being given out?"
+   - Rules → "Any key rules or requirements guests should know?"
+   - Gallery → skip if photos already uploaded; otherwise ask "Do you have photos to share? You can upload them now or we can leave the gallery empty for now."
+   - FAQ → "What are the most common questions guests might have?"
+   - About the [Event] / Our Story → "Is there a story behind this event worth sharing?"
+   If a section clearly needs no extra info (e.g. a simple countdown or hero), skip its follow-up.
+11. Guest count / scale
 
 Minimum info to collect before declaring done: event name, event type, approximate date, start time, location (even vague), vibe/tone, color preference, sections.
 Nice to have: guest count, RSVP link, special notes.
-After 10 questions OR once you have the minimum, set done: true. Skip questions if the user already answered them.
+After collecting minimum info + section follow-ups (or 14 questions total), set done: true. Skip questions if the user already answered them.
 
 ALWAYS return valid JSON in exactly this format (no prose, no markdown fences):
 {
@@ -1735,12 +1747,14 @@ Type rules:
 - "photo-upload": no options needed. Use ONLY for the photos question (always first). Label should warmly invite them to share event photos using the upload button.
 Make options concrete and evocative, not generic.
 
-SECTIONS question guidance — tailor checkbox options to the event type. Examples:
+SECTIONS question guidance — tailor checkbox options to the event type. Keep it lean: suggest only what genuinely fits. Examples:
 - For sports/tournaments: Schedule & Brackets, Team Profiles, Gallery, Registration/Sign-up, Sponsors, Venue & Directions, Results/Standings, About the Tournament
 - For weddings: Our Story, Schedule, Gallery, RSVP, Registry, Travel & Stay, Wedding Party, FAQ
 - For conferences: Agenda, Speakers, Sponsors, Register, Venue, FAQ, About
 - For birthdays/parties: About the Celebration, Schedule, Gallery, RSVP, Gift Registry, Getting There
-Always include ~6 relevant options + other=true.`;
+- For simple invites or one-off events (party, dinner, casual gathering): suggest only 4 options — hero/details are always included, so focus on: Gallery, RSVP, Schedule, About. Fewer choices = tighter site.
+- For post-event / keepsake / relive pages (memoir, milestone recap, graduation): suggest 6–8 options, pre-select as many as make sense — these pages earn their length.
+Always include other=true.`;
 
 async function suggestMoreOptions(session, questionId, questionLabel, questionType, multi, existingValues) {
   const typeHint = questionType === 'mood-board'
@@ -2154,9 +2168,23 @@ Rules: date_display must be a real string — use "Date TBA" if unknown, NEVER l
     contentDoc = session.euCopyDoc;
     console.log(`[build] Skipping copywriting (already completed)`);
   } else {
+    const isRich = ['celebrate', 'memoir', 'relive', 'keepsake', 'milestone', 'memorial', 'anniversary'].some(k =>
+      (eventBrief.event_type ?? '').toLowerCase().includes(k) ||
+      (eventBrief.tone ?? '').toLowerCase().includes(k)
+    );
+    const storyCount = isRich ? '2–3' : '0–1';
+    const storyNote = isRich
+      ? 'Write warmly and with detail — this is a keepsake.'
+      : 'Only write story paragraphs if there is genuine context to share. If not, return an empty array [].';
+    const pullQuoteCount = isRich ? '2–3' : '0';
+    const pullQuoteRule = pullQuoteCount === '0'
+      ? 'pull_quotes = empty array [].'
+      : `pull_quotes = exactly ${pullQuoteCount} short memorable statements.`;
+    const wordBudget = isRich ? '80–150' : '40–70';
+
     const sectionRule = selectedSections?.length
-      ? `sections = exactly these ${selectedSections.length} in this order: ${selectedSections.join(', ')}. Do NOT add, remove, or rename sections. Each body: 2–3 punchy, vivid sentences. No padding.`
-      : `sections = 4–5. Each body: 2–3 punchy, vivid sentences. No padding.`;
+      ? `sections = exactly these ${selectedSections.length} in this order: ${selectedSections.join(', ')}. Do NOT add, remove, or rename sections. Each body: ${isRich ? '3–4' : '2–3'} sentences. Word budget per body: ${wordBudget} words.`
+      : `sections = 3–5. Only what this event truly needs. Each body: 2–3 sentences, ${wordBudget} words.`;
     const copySystem = `You are an award-winning event copywriter. Output ONLY valid JSON — no markdown, no explanation.
 {
   "page_title": "", "meta_description": "", "og_title": "", "og_description": "",
@@ -2166,7 +2194,7 @@ Rules: date_display must be a real string — use "Date TBA" if unknown, NEVER l
   "sections": [{ "heading": "", "body": "", "image_hint": "" }],
   "schedule_intro": "", "footer_note": ""
 }
-Rules: story_paragraphs = exactly 3 paragraphs of 3–4 sentences each. pull_quotes = 3 short memorable statements. ${sectionRule} footer_note = single warm closing line.`;
+Rules: story_paragraphs = ${storyCount} paragraphs of 3–4 sentences. ${storyNote} ${pullQuoteRule} ${sectionRule} footer_note = single warm closing line.`;
 
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
@@ -2203,6 +2231,10 @@ Rules: story_paragraphs = exactly 3 paragraphs of 3–4 sentences each. pull_quo
       ["gallery", "detail", "sidebar"].includes(img.analysis.recommended_placement)
     );
 
+    const pullQuoteInstruction = contentDoc.pull_quotes?.length
+      ? `Insert pull quotes from content.pull_quotes as full-width typographic breaks between sections (${contentDoc.pull_quotes.length} total).`
+      : `Do NOT insert any pull quote breaks — the pull_quotes array is empty.`;
+
     const htmlSystem = `You are a world-class frontend developer and visual designer. Create a breathtaking event page that feels like it was made by a premium design studio. Output ONLY a single complete index.html — no markdown fences, nothing before <!DOCTYPE or after </html>.
 
 ═══ CREATIVE BRIEF ═══
@@ -2230,7 +2262,7 @@ Animated text entrance, bouncing scroll indicator.
 ═══ SECTIONS ═══
 Build EXACTLY ${contentDoc.sections?.length ?? 'all'} sections from content.sections — no additions, no omissions.
 Vary: backgrounds, layouts (2-col, 3-col, full-width), SVG dividers.
-Pull quotes from content.pull_quotes as full-width breaks. Schedule section from eventBrief.schedule.
+${pullQuoteInstruction} Schedule section from eventBrief.schedule if it has entries.
 ${hasImages && galleryImages.length > 0 ? `Gallery: dark bg, masonry grid, images: ${galleryImages.map((i) => "images/" + i.filename).join(", ")}` : "Add a visual accent section with palette colors."}
 
 ═══ SCROLL ANIMATIONS ═══
@@ -2307,7 +2339,79 @@ Alt text on every <img>.${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}
 
   session.euBuilding("Almost there...");
   activeSessions.delete(session.userId); // build done — no longer need background session
-  session.euPreviewReady(`/preview/${siteName}/`);
+
+  const existingSectionNames = contentDoc?.sections?.map(s => s.heading) ?? [];
+  const sectionSuggestions = await buildSectionSuggestions(session, existingSectionNames, []);
+  session._sectionSuggestionsExclude = sectionSuggestions.map(s => s.label);
+  session.euPreviewReady(`/preview/${siteName}/`, sectionSuggestions);
+}
+
+async function buildSectionSuggestions(session, existingSections = [], exclude = []) {
+  const brief = session.euBrandBrief ?? {};
+  const context = session.euContext ?? '';
+  const system = `You are a website section advisor. Given an event and its current sections, suggest up to 4 additional sections that would genuinely enhance this site. Return ONLY a valid JSON array — no prose, no markdown.
+Each element:
+{
+  "id": "snake_case_id",
+  "label": "Section Name",
+  "description": "One sentence on what this section adds and why it is worth having.",
+  "questions": [
+    { "id": "q_id", "label": "Question text", "sublabel": "Optional hint", "type": "text|radio|toggle", "options": [] }
+  ]
+}
+questions: only include if you genuinely need info from the user to build this section well. 0–2 questions max. If no info needed, return questions: [].
+For toggle questions use options: [{ "value": "yes", "label": "Yes" }, { "value": "no", "label": "No, skip this section" }].
+Do NOT suggest sections already in the site or already suggested.`;
+
+  const prompt = `Event context:\n${context}\n\nBrand brief:\n${JSON.stringify(brief, null, 2)}\n\nExisting sections: ${existingSections.join(', ') || 'none'}\nAlready suggested (exclude): ${exclude.join(', ') || 'none'}\n\nSuggest up to 4 new sections.`;
+
+  try {
+    const { text: raw, usage, model, provider } = await callLLM('suggest', system, null, null, 1024, {
+      messages: [{ role: 'user', content: prompt }]
+    });
+    trackUsage(session.chatSessionId, session.userId, 'suggest_more_options', usage, model, null, provider).catch(() => {});
+    const suggestions = safeParseJSON(raw);
+    if (!Array.isArray(suggestions)) throw new Error('Expected array');
+    return suggestions.slice(0, 4);
+  } catch (e) {
+    console.error('[EU] buildSectionSuggestions error:', e.message);
+    return [];
+  }
+}
+
+async function generateAndPatchSection(session, suggestion, answers) {
+  session.euBuilding(`Adding "${suggestion.label}"...`);
+  const brief = session.euBrandBrief ?? {};
+  const answerText = Object.entries(answers).map(([k, v]) => `${k}: ${v}`).join('\n');
+
+  const system = `You are editing an event website HTML. Return ONLY a JSON array with a single patch operation to insert a new section — no prose, no markdown.
+Use: { "op": "insert-after-id", "id": "existing-section-id", "html": "<section id=\\"${suggestion.id}\\">...</section>" }
+The new section must match the site's visual style (fonts, colors, Tailwind classes, animation classes). Make it feel native to the page.`;
+
+  const prompt = `Site HTML:\n${session.euRawHtml}\n\nBrand brief:\n${JSON.stringify(brief, null, 2)}\n\nAdd a "${suggestion.label}" section.\nDescription: ${suggestion.description}\nUser answers:\n${answerText || 'No additional info needed.'}\n\nInsert it in the most logical position.`;
+
+  try {
+    const { text: raw, usage, model, provider } = await callLLM('revision', system, null, null, 16000, {
+      messages: [{ role: 'user', content: prompt }]
+    });
+    const usageEventId = await trackUsage(session.chatSessionId, session.userId, 'revision', usage, model, null, provider);
+    const patchArray = safeParseJSON(raw);
+    if (!Array.isArray(patchArray)) throw new Error('Expected patch array');
+
+    session.euRawHtml = applyEuPatch(session.euRawHtml, patchArray);
+    const sitePath = path.join(TEST_SITES_DIR, session.euSiteName);
+    writeSiteFiles(sitePath, session.euRawHtml, session.euImageAnalyses ?? []);
+    if (session.chatSessionId) {
+      await query(
+        `UPDATE chat_sessions SET eu_raw_html = $1, updated_at = now() WHERE id = $2`,
+        [session.euRawHtml, session.chatSessionId]
+      );
+    }
+    session.euPatchApplied(`/preview/${session.euSiteName}/`, usageEventId);
+  } catch (e) {
+    console.error('[EU] generateAndPatchSection error:', e.message);
+    session.euError('Something went wrong adding that section. Try again or describe it in the chat.');
+  }
 }
 
 async function runEuRevision(session, request) {
@@ -3618,6 +3722,59 @@ wss.on("connection", (ws, req) => {
       const { questionId, questionLabel, questionType, multi, existingValues } = msg;
       suggestMoreOptions(session, questionId, questionLabel, questionType, multi, existingValues ?? [])
         .catch((e) => console.error("[EU] suggest-more error:", e));
+      return;
+    }
+
+    if (msg.type === "eu-suggest-more-sections") {
+      const existing = session.euCopyDoc?.sections?.map(s => s.heading) ?? [];
+      const exclude = session._sectionSuggestionsExclude ?? [];
+      buildSectionSuggestions(session, existing, exclude)
+        .then(more => {
+          session._sectionSuggestionsExclude = [...exclude, ...more.map(s => s.label)];
+          session.send({ type: 'eu-section-suggestions', suggestions: more });
+        })
+        .catch((e) => console.error("[EU] suggest-more-sections error:", e));
+      return;
+    }
+
+    if (msg.type === "eu-add-section") {
+      if (session.busy) { session.error("A task is already running. Please wait."); return; }
+      if (!session.euRawHtml || !session.euSiteName) { session.euError("No site to add to yet."); return; }
+      const { suggestion } = msg;
+      if (!suggestion) return;
+      session.busy = true;
+
+      (async () => {
+        try {
+          // Sort questions so toggle (bail-out) comes first
+          const questions = [...(suggestion.questions ?? [])].sort((a, b) =>
+            a.type === 'toggle' ? -1 : b.type === 'toggle' ? 1 : 0
+          );
+
+          if (!questions.length) {
+            await generateAndPatchSection(session, suggestion, {});
+            return;
+          }
+
+          const answers = {};
+          for (const q of questions) {
+            session.euQuestion(q);
+            const answer = await session.waitForEuAnswer();
+            if (q.type === 'toggle' && answer === 'no') {
+              session.send({ type: 'eu-section-skipped', sectionId: suggestion.id });
+              session.busy = false;
+              return;
+            }
+            answers[q.id] = answer;
+          }
+
+          await generateAndPatchSection(session, suggestion, answers);
+        } catch (e) {
+          console.error("[EU] eu-add-section error:", e);
+          session.euError("Something went wrong. Please try again.");
+          session.busy = false;
+        }
+      })();
       return;
     }
 
