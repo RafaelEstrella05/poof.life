@@ -1575,7 +1575,7 @@ ${imagePlacementBlock ? `\n${imagePlacementBlock}` : ""}`;
 // Find a section/div by ID, returning its { start, end } indices in the HTML string.
 function findSectionById(html, id) {
   const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const openPattern = new RegExp(`<(section|div)[^>]*\\sid=["']${escaped}["'][^>]*>`, "i");
+  const openPattern = new RegExp(`<(\\w+)[^>]*\\sid=["']${escaped}["'][^>]*>`, "i");
   const match = openPattern.exec(html);
   if (!match) return null;
   const tagName = match[1].toLowerCase();
@@ -1637,6 +1637,87 @@ function applyEuPatch(html, patches) {
     }
   }
   return html;
+}
+
+function replaceElementText(html, elementId, newText) {
+  const escaped = elementId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const openPattern = new RegExp(
+    `(<(?:h[1-6]|p|span|li|a|div|button|label|td|th|dt|dd|figcaption|blockquote|cite|small|strong|em|b|i)[^>]*\\sid=["']${escaped}["'][^>]*>)`,
+    "i"
+  );
+  const openMatch = openPattern.exec(html);
+  if (!openMatch) return html;
+
+  const tagMatch = openMatch[1].match(/^<(\w+)/);
+  if (!tagMatch) return html;
+  const tagName = tagMatch[1].toLowerCase();
+  const contentStart = openMatch.index + openMatch[1].length;
+
+  let pos = contentStart;
+  let depth = 1;
+  let end = -1;
+  const lHtml = html.toLowerCase();
+  while (pos < html.length && depth > 0) {
+    const nextOpen = lHtml.indexOf(`<${tagName}`, pos);
+    const nextClose = lHtml.indexOf(`</${tagName}>`, pos);
+    if (nextClose === -1) break;
+    if (nextOpen !== -1 && nextOpen < nextClose) {
+      depth++;
+      pos = nextOpen + tagName.length + 1;
+    } else {
+      depth--;
+      if (depth === 0) {
+        end = nextClose;
+      } else {
+        pos = nextClose + tagName.length + 3;
+      }
+    }
+  }
+  if (end === -1) return html;
+
+  const innerContent = html.slice(contentStart, end);
+  const safeText = newText.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  if (!/<[a-z]/i.test(innerContent)) {
+    return html.slice(0, contentStart) + safeText + html.slice(end);
+  }
+  const lastTagEnd = innerContent.lastIndexOf(">");
+  if (lastTagEnd !== -1 && lastTagEnd < innerContent.length - 1) {
+    return html.slice(0, contentStart) + innerContent.slice(0, lastTagEnd + 1) + safeText + html.slice(end);
+  }
+  const firstTagStart = innerContent.indexOf("<");
+  if (firstTagStart > 0) {
+    return html.slice(0, contentStart) + safeText + innerContent.slice(firstTagStart) + html.slice(end);
+  }
+  return html;
+}
+
+
+function deleteByOuterHTML(html, outerHTML) {
+  if (!outerHTML) return html;
+  const idx = html.indexOf(outerHTML);
+  if (idx === -1) return html;
+  // Also eat a trailing newline so we don't leave blank lines
+  const after = html[idx + outerHTML.length] === '\n' ? 1 : 0;
+  return html.slice(0, idx) + html.slice(idx + outerHTML.length + after);
+}
+
+function replaceInnerHTML(html, oldInnerHTML, newInnerHTML, parentId) {
+  if (!oldInnerHTML || oldInnerHTML === newInnerHTML) return html;
+  if (parentId) {
+    const loc = findSectionById(html, parentId);
+    if (loc) {
+      const section = html.slice(loc.start, loc.end);
+      const idx = section.indexOf(oldInnerHTML);
+      if (idx !== -1) {
+        const updated = section.slice(0, idx) + newInnerHTML + section.slice(idx + oldInnerHTML.length);
+        return html.slice(0, loc.start) + updated + html.slice(loc.end);
+      }
+    }
+  }
+  const idx = html.indexOf(oldInnerHTML);
+  if (idx === -1) return html;
+  return html.slice(0, idx) + newInnerHTML + html.slice(idx + oldInnerHTML.length);
 }
 
 async function processEuPhotos(session, files) {
@@ -3790,6 +3871,92 @@ wss.on("connection", (ws, req) => {
         session.euContext = (session.euHistory ?? [])
           .filter(m => m.role === "user" && m.content.startsWith("Answer to"))
           .map(m => m.content).join("\n") || session.euContext;
+      }
+      return;
+    }
+
+    // ── EU direct edit batch (manual edit mode commit) ───────────────────────
+    if (msg.type === "eu-direct-edit-batch") {
+      if (!session.euRawHtml || !session.euSiteName) {
+        session.send({ type: "eu-error", message: "No site to edit yet." });
+        return;
+      }
+      try {
+        for (const edit of (msg.edits || [])) {
+          if (edit.action === "replace-inner-html") {
+            if (edit.oldInnerHTML && edit.oldInnerHTML !== edit.newInnerHTML) {
+              session.euRawHtml = replaceInnerHTML(session.euRawHtml, edit.oldInnerHTML, edit.newInnerHTML, edit.parentId);
+            }
+          } else if (edit.action === "delete-element") {
+            if (edit.elementId) {
+              const before = session.euRawHtml;
+              session.euRawHtml = applyEuPatch(session.euRawHtml, [{ op: "delete-id", id: edit.elementId }]);
+              if (session.euRawHtml === before && edit.outerHTML) {
+                session.euRawHtml = deleteByOuterHTML(session.euRawHtml, edit.outerHTML);
+              }
+            } else if (edit.outerHTML) {
+              session.euRawHtml = deleteByOuterHTML(session.euRawHtml, edit.outerHTML);
+            }
+          }
+        }
+        const sitePath = path.join(TEST_SITES_DIR, session.euSiteName);
+        writeSiteFiles(sitePath, session.euRawHtml, session.euImageAnalyses ?? []);
+        if (session.chatSessionId) {
+          await query(
+            "UPDATE chat_sessions SET eu_raw_html = $1, updated_at = now() WHERE id = $2",
+            [session.euRawHtml, session.chatSessionId]
+          );
+        }
+        session.send({ type: "eu-direct-edit-applied", previewUrl: `/preview/${session.euSiteName}/` });
+      } catch (e) {
+        console.error("[WS] eu-direct-edit-batch error:", e.message);
+        session.send({ type: "eu-error", message: "Save failed: " + e.message });
+      }
+      return;
+    }
+
+    // ── EU direct edit (manual edit mode — no AI) ────────────────────────────
+    if (msg.type === "eu-direct-edit") {
+      if (!session.euRawHtml || !session.euSiteName) {
+        session.send({ type: "eu-error", message: "No site to edit yet." });
+        return;
+      }
+      try {
+        const { action } = msg;
+        if (action === "replace-inner-html") {
+          if (!msg.oldInnerHTML || msg.oldInnerHTML === msg.newInnerHTML) return;
+          session.euRawHtml = replaceInnerHTML(session.euRawHtml, msg.oldInnerHTML, msg.newInnerHTML, msg.parentId);
+        } else if (action === "replace-text") {
+          if (!msg.elementId || !msg.newText?.trim()) return;
+          session.euRawHtml = replaceElementText(session.euRawHtml, msg.elementId, msg.newText.trim());
+        } else if (action === "delete-element") {
+          if (msg.elementId) {
+            const before = session.euRawHtml;
+            session.euRawHtml = applyEuPatch(session.euRawHtml, [{ op: "delete-id", id: msg.elementId }]);
+            if (session.euRawHtml === before && msg.outerHTML) {
+              session.euRawHtml = deleteByOuterHTML(session.euRawHtml, msg.outerHTML);
+            }
+          } else if (msg.outerHTML) {
+            session.euRawHtml = deleteByOuterHTML(session.euRawHtml, msg.outerHTML);
+          } else {
+            return;
+          }
+        } else {
+          session.send({ type: "eu-error", message: "Unknown direct edit action." });
+          return;
+        }
+        const sitePath = path.join(TEST_SITES_DIR, session.euSiteName);
+        writeSiteFiles(sitePath, session.euRawHtml, session.euImageAnalyses ?? []);
+        if (session.chatSessionId) {
+          await query(
+            "UPDATE chat_sessions SET eu_raw_html = $1, updated_at = now() WHERE id = $2",
+            [session.euRawHtml, session.chatSessionId]
+          );
+        }
+        session.send({ type: "eu-direct-edit-applied", previewUrl: `/preview/${session.euSiteName}/` });
+      } catch (e) {
+        console.error("[WS] eu-direct-edit error:", e.message);
+        session.send({ type: "eu-error", message: "Edit failed: " + e.message });
       }
       return;
     }

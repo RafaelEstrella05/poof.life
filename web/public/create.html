@@ -181,6 +181,34 @@
     #preview-close-btn { display: none; background: none; border: 1px solid rgba(255,255,255,0.25); border-radius: 8px; color: #a5b4fc; font-size: 0.78rem; padding: 0.3rem 0.65rem; cursor: pointer; font-family: inherit; flex-shrink: 0; white-space: nowrap; }
     #preview-close-btn:hover { background: rgba(255,255,255,0.08); }
 
+    /* Edit mode */
+    #edit-mode-btn { display: none; background: none; border: 1px solid rgba(255,255,255,0.25); border-radius: 8px; color: #a5b4fc; font-size: 0.78rem; padding: 0.3rem 0.65rem; cursor: pointer; font-family: inherit; flex-shrink: 0; white-space: nowrap; align-items: center; gap: 0.3rem; }
+    #edit-mode-btn:hover { background: rgba(255,255,255,0.08); }
+    #edit-toolbar { display: none; align-items: center; gap: 0.4rem; flex: 1; min-width: 0; overflow: hidden; }
+    #edit-toolbar-hint { font-size: 0.72rem; color: #64748b; white-space: nowrap; flex: 1; }
+    #edit-action-bar { display: none; align-items: center; gap: 0.3rem; flex: 1; min-width: 0; }
+    #edit-selected-tag { font-size: 0.68rem; color: #94a3b8; font-family: monospace; background: rgba(255,255,255,0.08); border-radius: 4px; padding: 0.1rem 0.35rem; white-space: nowrap; flex-shrink: 0; }
+    .edit-action-btn { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); border-radius: 7px; color: #c7d2fe; font-size: 0.78rem; padding: 0.28rem 0.55rem; cursor: pointer; font-family: inherit; white-space: nowrap; flex-shrink: 0; min-height: 28px; transition: background 0.12s; }
+    .edit-action-btn:hover { background: rgba(255,255,255,0.16); }
+    .edit-action-btn.danger { color: #fca5a5; border-color: rgba(220,38,38,0.4); }
+    .edit-action-btn.danger:hover { background: rgba(220,38,38,0.2); }
+    #edit-done-btn { background: #10b981; color: white; border: none; border-radius: 8px; padding: 0.3rem 0.75rem; font-size: 0.78rem; font-weight: 600; cursor: pointer; font-family: inherit; white-space: nowrap; flex-shrink: 0; }
+    #edit-done-btn:hover { background: #059669; }
+    /* Mobile-only edit action bar below preview header */
+    #edit-mobile-bar { display: none; flex-shrink: 0; background: #1e1b4b; border-bottom: 1px solid rgba(255,255,255,0.08); padding: 0.5rem 0.75rem; gap: 0.5rem; align-items: center; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    #edit-mobile-bar::-webkit-scrollbar { display: none; }
+    #edit-mobile-hint { font-size: 0.78rem; color: #64748b; white-space: nowrap; }
+    #edit-mobile-tag { font-size: 0.72rem; color: #94a3b8; font-family: monospace; background: rgba(255,255,255,0.1); border-radius: 4px; padding: 0.15rem 0.4rem; white-space: nowrap; display: none; }
+    .edit-mobile-btn { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; color: #c7d2fe; font-size: 0.82rem; padding: 0.45rem 0.85rem; cursor: pointer; font-family: inherit; white-space: nowrap; flex-shrink: 0; min-height: 38px; transition: background 0.12s; display: none; }
+    .edit-mobile-btn:hover, .edit-mobile-btn:active { background: rgba(255,255,255,0.18); }
+    .edit-mobile-btn.danger { color: #fca5a5; border-color: rgba(220,38,38,0.4); }
+    .edit-mobile-btn.danger:active { background: rgba(220,38,38,0.2); }
+    @media (max-width: 768px) {
+      #edit-action-bar { display: none !important; }
+      #edit-toolbar-hint { display: none !important; }
+      #edit-mobile-bar.edit-active { display: flex; }
+    }
+
     /* Landing screen */
     #landing { position: absolute; inset: 0; background: white; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2rem; transition: opacity 0.3s ease; }
     #landing.hidden { opacity: 0; pointer-events: none; }
@@ -411,15 +439,30 @@
       <div id="preview-header">
         <button id="preview-close-btn" onclick="closeMobilePreview()">✕ Back</button>
         <span id="preview-url" style="color:#a5b4fc;font-size:0.8rem;">Preview will appear here once your site is ready</span>
+        <button id="edit-mode-btn" onclick="toggleEditMode()">✎ Edit</button>
+        <div id="edit-toolbar">
+          <span id="edit-toolbar-hint">Tap any element</span>
+          <div id="edit-action-bar">
+            <span id="edit-selected-tag"></span>
+            <button class="edit-action-btn danger" onclick="editDeleteFromBar()" title="Delete">✕ Delete</button>
+          </div>
+          <button id="edit-done-btn" onclick="exitEditMode()">Done</button>
+        </div>
         <div id="publish-wrap">
           <button id="publish-btn" disabled onclick="publishSite()">Publish to the web ↗</button>
           <span id="publish-status"></span>
         </div>
       </div>
+      <div id="edit-mobile-bar">
+        <span id="edit-mobile-hint">Long-press to select</span>
+        <span id="edit-mobile-tag"></span>
+        <button class="edit-mobile-btn danger" id="edit-mobile-delete-btn" onclick="editDeleteFromBar()">✕ Delete</button>
+      </div>
       <iframe id="preview-iframe" src="about:blank"></iframe>
     </div>
   </div>
 </div>
+
 
 <script>
 
@@ -480,6 +523,10 @@ let isSwitchingSession = false;
 let currentChatSessionId = null;
 let lastRevisionUsageEventId = null;
 let lastRevisionRequest = null;
+let editModeActive = false;
+let editSelectedElementId = null;
+let pendingEdits = [];
+let editModeSaving = false;
 let currentQuestion = null;
 let selectedValues = [];
 let customColors = ['#7c3aed','#a78bfa','#ddd6fe','#1e1b4b'];
@@ -604,6 +651,12 @@ function handleMessage(msg) {
       break;
     case 'eu-more-options':
       appendMoreOptions(msg.questionId, msg.options, msg.multi, msg.questionType);
+      break;
+    case 'eu-direct-edit-applied':
+      if (editModeSaving) {
+        doExitEditMode();
+        refreshPreview(msg.previewUrl);
+      }
       break;
     case 'eu-error':
       setPhase(phase === 'building' || phase === 'revising' ? 'revision' : 'planning');
@@ -790,7 +843,7 @@ function clearChatUI() {
   document.getElementById('build-steps').innerHTML = '';
   document.getElementById('preview-panel').classList.remove('visible');
   document.getElementById('publish-btn').disabled = true;
-  document.getElementById('publish-btn').textContent = 'Publish to the web ↗';
+  document.getElementById('publish-btn').textContent = 'Publish';
   document.getElementById('publish-btn').onclick = publishSite;
   setPublishStatus(null, null);
   document.getElementById('preview-iframe').src = 'about:blank';
@@ -1714,6 +1767,7 @@ function showPreview(url) {
   document.getElementById('preview-url').textContent = url;
   document.getElementById('preview-iframe').src = url;
   document.getElementById('preview-toggle').style.display = 'flex';
+  document.getElementById('edit-mode-btn').style.display = 'flex';
 }
 
 function refreshPreview(url) {
@@ -1730,6 +1784,381 @@ function toggleMobilePreview() {
 function closeMobilePreview() {
   document.getElementById('preview-panel').classList.remove('mobile-open');
 }
+
+// ── Edit Mode ──────────────────────────────────────────────────────────────────────
+let editSelectedMsg = null;
+
+function toggleEditMode() {
+  if (editModeActive) { exitEditMode(); return; }
+  editModeActive = true;
+  document.getElementById('edit-mode-btn').style.display = 'none';
+  document.getElementById('edit-toolbar').style.display = 'flex';
+  document.getElementById('edit-mobile-bar').classList.add('edit-active');
+  if (window.innerWidth > 767) {
+    const cp = document.getElementById('chat-panel');
+    cp.style.maxWidth = '0px';
+    cp.style.overflow = 'hidden';
+    cp.style.padding = '0';
+  }
+  injectEditModeScript();
+}
+
+function exitEditMode() {
+  if (pendingEdits.length > 0) {
+    commitAndExit();
+  } else {
+    doExitEditMode();
+  }
+}
+
+function doExitEditMode() {
+  editModeActive = false;
+  editModeSaving = false;
+  editSelectedMsg = null;
+  editSelectedElementId = null;
+  pendingEdits = [];
+  document.getElementById('edit-mode-btn').style.display = 'flex';
+  document.getElementById('edit-toolbar').style.display = 'none';
+  document.getElementById('edit-mobile-bar').classList.remove('edit-active');
+  const cp = document.getElementById('chat-panel');
+  cp.style.maxWidth = '420px';
+  cp.style.overflow = '';
+  cp.style.padding = '';
+  const iframe = document.getElementById('preview-iframe');
+  try { iframe.contentWindow?.postMessage({ type: 'edit-deactivate' }, '*'); } catch (_) {}
+  hideActionBar();
+  // Reset done button
+  const doneBtn = document.getElementById('edit-done-btn');
+  doneBtn.textContent = 'Done';
+  doneBtn.disabled = false;
+}
+
+function commitAndExit() {
+  editModeSaving = true;
+  const doneBtn = document.getElementById('edit-done-btn');
+  doneBtn.textContent = 'Saving…';
+  doneBtn.disabled = true;
+  send({ type: 'eu-direct-edit-batch', edits: [...pendingEdits] });
+  pendingEdits = [];
+}
+
+function markUnsaved() {
+  const n = pendingEdits.length;
+  document.getElementById('edit-done-btn').textContent = `Save (${n})`;
+}
+
+function showActionBar(msg) {
+  editSelectedMsg = msg;
+  editSelectedElementId = msg.elementId || null;
+  const tag = '<' + msg.tagName.toLowerCase() + '>';
+  // Desktop bar
+  document.getElementById('edit-toolbar-hint').style.display = 'none';
+  document.getElementById('edit-action-bar').style.display = 'flex';
+  document.getElementById('edit-selected-tag').textContent = tag;
+  // Mobile bar
+  document.getElementById('edit-mobile-hint').style.display = 'none';
+  document.getElementById('edit-mobile-tag').textContent = tag;
+  document.getElementById('edit-mobile-tag').style.display = '';
+  for (const btn of document.querySelectorAll('.edit-mobile-btn')) btn.style.display = 'flex';
+}
+
+function hideActionBar() {
+  editSelectedMsg = null;
+  // Desktop bar
+  document.getElementById('edit-toolbar-hint').style.display = '';
+  document.getElementById('edit-action-bar').style.display = 'none';
+  // Mobile bar
+  document.getElementById('edit-mobile-hint').style.display = '';
+  document.getElementById('edit-mobile-tag').style.display = 'none';
+  for (const btn of document.querySelectorAll('.edit-mobile-btn')) btn.style.display = 'none';
+}
+
+function editDeleteFromBar() {
+  const msg = editSelectedMsg;
+  if (!msg || (!msg.elementId && !msg.outerHTML)) return;
+  hideActionBar();
+  // Remove from iframe DOM immediately (no reload needed)
+  const iframe = document.getElementById('preview-iframe');
+  try { iframe.contentWindow?.postMessage({ type: 'edit-delete-selected' }, '*'); } catch (_) {}
+  // Queue for batch commit
+  pendingEdits.push({ action: 'delete-element', elementId: msg.elementId || null, outerHTML: msg.outerHTML || null });
+  markUnsaved();
+}
+
+function injectEditModeScript() {
+  const iframe = document.getElementById('preview-iframe');
+  try {
+    const doc = iframe.contentDocument;
+    if (!doc || !doc.body) return;
+    doc.getElementById('__edit_mode_script')?.remove();
+    const script = doc.createElement('script');
+    script.id = '__edit_mode_script';
+    script.textContent = EDIT_MODE_IFRAME_SCRIPT;
+    doc.body.appendChild(script);
+    iframe.contentWindow.postMessage({ type: 'edit-activate' }, '*');
+  } catch (e) {
+    console.warn('[EditMode] inject failed:', e.message);
+  }
+}
+
+window.addEventListener('message', function handleIframeMessage(e) {
+  if (!editModeActive) return;
+  const msg = e.data;
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'edit-element-selected') {
+    showActionBar(msg);
+  } else if (msg.type === 'edit-element-deselected') {
+    hideActionBar();
+  } else if (msg.type === 'edit-text-done') {
+    if (msg.oldInnerHTML !== msg.newInnerHTML) {
+      // Queue for batch commit — no server call, no reload
+      pendingEdits.push({ action: 'replace-inner-html', oldInnerHTML: msg.oldInnerHTML, newInnerHTML: msg.newInnerHTML, parentId: msg.parentId });
+      markUnsaved();
+    }
+  }
+});
+
+const EDIT_MODE_IFRAME_SCRIPT = `(function() {
+  const CONTAINER_TAGS = new Set(['SECTION','ARTICLE','MAIN','HEADER','FOOTER','NAV','ASIDE','DIV','FORM','UL','OL','TABLE','TBODY','THEAD','TFOOT','TR','HTML','BODY']);
+
+  let active = false;
+  let currentOutlineEl = null;
+  let currentEditingEl = null;
+  let currentEditingOriginalHTML = null;
+  let currentEditingParentId = null;
+  let longPressTimer = null;
+  let touchStartEl = null;
+  let touchMoved = false;
+  let touchStartY = 0;
+  let suppressNextClick = false;
+
+  const styleEl = document.createElement('style');
+  styleEl.id = '__edit_outline_style';
+  styleEl.textContent = [
+    '.__edit-highlight{outline:3px solid #f59e0b!important;outline-offset:2px!important;cursor:pointer!important;}',
+    '[contenteditable="true"]{outline:3px solid #f59e0b!important;outline-offset:2px!important;cursor:text!important;}',
+    'body.__edit-active *{cursor:pointer!important;}',
+    'body.__edit-active a[href],body.__edit-active button:not([contenteditable]){pointer-events:none!important;}',
+    '[contenteditable="true"]{pointer-events:auto!important;}',
+  ].join('');
+  document.head.appendChild(styleEl);
+
+  function activate() {
+    active = true;
+    document.body.classList.add('__edit-active');
+    document.addEventListener('click', handleClick, true);
+    document.addEventListener('touchstart', handleTouchStart, { passive: true, capture: true });
+    document.addEventListener('touchmove', handleTouchMove, { passive: true, capture: true });
+    document.addEventListener('touchend', handleTouchEnd, { capture: true });
+    window.__editModeActive = true;
+  }
+
+  function deactivate() {
+    if (currentEditingEl) finishEditing(currentEditingEl, false);
+    active = false;
+    document.body.classList.remove('__edit-active');
+    document.removeEventListener('click', handleClick, true);
+    document.removeEventListener('touchstart', handleTouchStart, { capture: true });
+    document.removeEventListener('touchmove', handleTouchMove, { capture: true });
+    document.removeEventListener('touchend', handleTouchEnd, { capture: true });
+    clearHighlight();
+    window.__editModeActive = false;
+  }
+
+  function clearHighlight() {
+    if (currentOutlineEl) { currentOutlineEl.classList.remove('__edit-highlight'); currentOutlineEl = null; }
+  }
+
+  function findIdAncestor(el) {
+    let t = el;
+    for (let i = 0; i < 8; i++) {
+      if (t && t.id) return t;
+      if (!t || t === document.body) break;
+      t = t.parentElement;
+    }
+    return el;
+  }
+
+  function findAncestorId(el) {
+    let t = el?.parentElement;
+    for (let i = 0; i < 10; i++) {
+      if (!t || t === document.body) return null;
+      if (t.id) return t.id;
+      t = t.parentElement;
+    }
+    return null;
+  }
+
+  function isEditable(el) {
+    if (!el || CONTAINER_TAGS.has(el.tagName)) return false;
+    return !!el.textContent.trim();
+  }
+
+  function getElementInfo(el) {
+    const idTarget = findIdAncestor(el);
+    const rect = el.getBoundingClientRect();
+    return {
+      elementId: idTarget?.id || null,
+      tagName: el.tagName,
+      outerHTML: el.outerHTML,
+      rect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height, bottom: rect.bottom, right: rect.right },
+    };
+  }
+
+  function selectElement(el) {
+    clearHighlight();
+    el.classList.add('__edit-highlight');
+    currentOutlineEl = el;
+    window.parent.postMessage({ type: 'edit-element-selected', ...getElementInfo(el) }, '*');
+  }
+
+  function startEditing(el) {
+    if (currentEditingEl === el) return;
+    if (currentEditingEl) finishEditing(currentEditingEl, true);
+    // Capture outerHTML BEFORE adding contenteditable
+    const originalOuterHTML = el.outerHTML;
+    currentEditingEl = el;
+    currentEditingOriginalHTML = el.innerHTML;
+    currentEditingParentId = el.id || findAncestorId(el);
+    clearHighlight();
+    currentOutlineEl = null;
+    el.setAttribute('contenteditable', 'true');
+    el.focus();
+    // Select all for easy replacement
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch(_) {}
+    el.addEventListener('blur', onEditBlur, { once: true });
+    el.addEventListener('keydown', onEditKeydown);
+    // Notify parent so action bar shows (use pre-edit outerHTML)
+    const info = getElementInfo(el);
+    info.outerHTML = originalOuterHTML;
+    window.parent.postMessage({ type: 'edit-element-selected', ...info }, '*');
+  }
+
+  function finishEditing(el, save) {
+    if (!el) return;
+    el.removeAttribute('contenteditable');
+    el.removeEventListener('keydown', onEditKeydown);
+    const newHTML = el.innerHTML;
+    const oldHTML = currentEditingOriginalHTML;
+    const parentId = currentEditingParentId;
+    currentEditingEl = null;
+    currentEditingOriginalHTML = null;
+    currentEditingParentId = null;
+    if (save && oldHTML !== newHTML) {
+      window.parent.postMessage({ type: 'edit-text-done', oldInnerHTML: oldHTML, newInnerHTML: newHTML, parentId }, '*');
+    } else if (!save) {
+      el.innerHTML = oldHTML;
+    }
+  }
+
+  function onEditBlur() {
+    finishEditing(currentEditingEl, true);
+  }
+
+  function onEditKeydown(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      finishEditing(currentEditingEl, false);
+    }
+    // Enter saves on single-line elements
+    if (e.key === 'Enter' && !['P','DIV','BLOCKQUOTE','LI'].includes(e.target.tagName)) {
+      e.preventDefault();
+      e.target.blur();
+    }
+  }
+
+  function handleClick(e) {
+    if (!active) return;
+    // If click is inside a contenteditable, let it through
+    if (e.target.isContentEditable || e.target.closest('[contenteditable]')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = e.target;
+    if (!el || el === document.body || el === document.documentElement) return;
+    if (suppressNextClick) { suppressNextClick = false; return; }
+
+    if (currentEditingEl && el !== currentEditingEl) {
+      finishEditing(currentEditingEl, true);
+    }
+
+    if (isEditable(el)) {
+      startEditing(el);
+    } else {
+      const target = findIdAncestor(el);
+      selectElement(target);
+    }
+  }
+
+  function handleTouchStart(e) {
+    if (!active) return;
+    touchMoved = false;
+    touchStartEl = e.touches[0]?.target || null;
+    touchStartY = e.touches[0]?.clientY || 0;
+    clearTimeout(longPressTimer);
+    // Long-press always selects element (for menu actions)
+    longPressTimer = setTimeout(() => {
+      if (!touchMoved && touchStartEl) {
+        suppressNextClick = true;
+        if (currentEditingEl) finishEditing(currentEditingEl, true);
+        const target = findIdAncestor(touchStartEl);
+        selectElement(target);
+      }
+    }, 500);
+  }
+
+  function handleTouchMove(e) {
+    if (Math.abs((e.touches[0]?.clientY || 0) - touchStartY) > 8) {
+      touchMoved = true;
+      clearTimeout(longPressTimer);
+    }
+  }
+
+  function handleTouchEnd(e) {
+    clearTimeout(longPressTimer);
+    if (touchMoved) return;
+    const touch = e.changedTouches[0];
+    const el = touch ? document.elementFromPoint(touch.clientX, touch.clientY) : touchStartEl;
+    if (!el || el === document.body) return;
+    if (el.isContentEditable || el.closest('[contenteditable]')) return;
+    e.preventDefault();
+    if (currentEditingEl && el !== currentEditingEl) {
+      finishEditing(currentEditingEl, true);
+    }
+    if (isEditable(el)) {
+      startEditing(el);
+    } else {
+      const target = findIdAncestor(el);
+      selectElement(target);
+    }
+  }
+
+  window.addEventListener('message', function(e) {
+    const t = e.data?.type;
+    if (t === 'edit-activate') activate();
+    else if (t === 'edit-deactivate') deactivate();
+    else if (t === 'edit-delete-selected') {
+      const el = currentOutlineEl || currentEditingEl;
+      if (el) {
+        if (currentEditingEl === el) {
+          currentEditingEl.removeAttribute('contenteditable');
+          currentEditingEl.removeEventListener('keydown', onEditKeydown);
+          currentEditingEl = null;
+          currentEditingOriginalHTML = null;
+        }
+        clearHighlight();
+        el.remove();
+      }
+    }
+  });
+
+  activate();
+})();`;
 
 function timeAgo(iso) {
   const secs = Math.floor((Date.now() - new Date(iso)) / 1000);
