@@ -1,13 +1,32 @@
-# hello-world-agent
+# poof.life
 
-A Node.js toolkit for deploying static sites to Vercel using only the Vercel REST API — no Vercel CLI, no Git, no build step.
+**AI-powered website builder** — an agentic LLM pipeline that turns a plain-language description into a fully designed, deployed website, with no manual coding required.
 
-Includes two entry points:
+## Overview
 
-| File | Purpose |
+poof.life is a full-stack SaaS application: a user describes the site they want, and a multi-step agentic pipeline clarifies requirements, plans the page structure, generates production-ready HTML/CSS/JS, analyzes uploaded photos to inform design placement, and deploys the result live — then keeps iterating based on follow-up edits.
+
+## Highlights
+
+- **Agentic AI pipelines** — multi-stage workflow (clarify → plan → build → patch/refine) that accumulates context across iterations and can resume in-progress builds after a disconnect
+- **Multi-LLM orchestration** — provider-agnostic layer routing between **Claude (Anthropic)**, **DeepSeek**, and local **Ollama** models, with retry/backoff for rate limits and per-request token/cost tracking
+- **Prompt engineering & structured JSON outputs** — LLM responses are constrained to structured JSON for image analysis, section suggestions, and design decisions
+- **Computer vision / image classification** — vision-LLM pipeline analyzes uploaded event photos (mood, lighting, placement, etc.) to drive AI design decisions
+- **Real-time streaming** — WebSocket-based live build progress and token-by-token streaming to the UI
+- **Full-stack & production-ready** — Node.js/Express, PostgreSQL, authentication (bcrypt, sessions, email verification), subscription tiers
+- **REST API automation** — programmatic Vercel deployments via the REST API (no CLI, Git, or build step)
+- **Containerized** — Docker Compose setup for local dev, with support for hosted Postgres (Supabase, Neon, Railway, Render)
+
+---
+
+## Project layout
+
+| Path | Purpose |
 |------|---------|
+| [web/](web/) | Full-stack web app — the AI website builder, with auth, PostgreSQL, and real-time agentic builds |
 | [deploy.js](deploy.js) | One-shot deploy of the built-in "Hello World" site |
 | [cli.js](cli.js) | Interactive console app for managing and creating deployments |
+| [image-analyzer.js](image-analyzer.js) | Vision-LLM pipeline that classifies event photos for design placement |
 
 ---
 
