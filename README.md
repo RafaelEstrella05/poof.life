@@ -2,6 +2,8 @@
 
 **AI-powered website builder** — an agentic LLM pipeline that turns a plain-language description into a fully designed, deployed website, with no manual coding required.
 
+![poof.life screenshot](sample_image.png)
+
 ## Overview
 
 poof.life is a full-stack SaaS application: a user describes the site they want, and a multi-step agentic pipeline clarifies requirements, plans the page structure, generates production-ready HTML/CSS/JS, analyzes uploaded photos to inform design placement, and deploys the result live — then keeps iterating based on follow-up edits.
