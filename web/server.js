@@ -36,7 +36,7 @@ dotenvConfig({ path: path.join(ROOT_DIR, ".env") });
 const VERCEL_TOKEN = process.env.VERCEL_TOKEN;
 const VERCEL_TEAM_ID = process.env.VERCEL_TEAM_ID ?? null;
 const BREVO_API_KEY = process.env.BREVO_API_KEY ?? null;
-const BREVO_SENDER_EMAIL = process.env.BREVO_SENDER_EMAIL ?? "noreply@poof.life";
+const BREVO_SENDER_EMAIL = process.env.BREVO_SENDER_EMAIL ?? "noreply@example.com";
 const API_BASE = "https://api.vercel.com";
 const POLL_INTERVAL_MS = 2000;
 const OLLAMA_BASE = process.env.OLLAMA_BASE ?? "http://localhost:11434";
@@ -654,15 +654,15 @@ async function sendVerificationEmail(toEmail, code) {
       method: "POST",
       headers: { "api-key": BREVO_API_KEY, "Content-Type": "application/json" },
       body: JSON.stringify({
-        sender: { name: "poof.life", email: BREVO_SENDER_EMAIL },
+        sender: { name: "Event Web Gen", email: BREVO_SENDER_EMAIL },
         to: [{ email: toEmail }],
-        subject: "poof.life — verify your email",
+        subject: "Event Web Gen — verify your email",
         htmlContent: `
           <div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:2rem;">
             <h2 style="color:#5b21b6;margin-bottom:1rem;">Verify your email</h2>
-            <p style="margin-bottom:1.5rem;">Enter this code to complete your poof.life account setup:</p>
+            <p style="margin-bottom:1.5rem;">Enter this code to complete your Event Web Gen account setup:</p>
             <div style="font-size:2.25rem;font-weight:800;letter-spacing:0.6rem;color:#5b21b6;text-align:center;padding:1.25rem;background:#f3f0ff;border-radius:10px;margin-bottom:1.5rem;">${code}</div>
-            <p style="color:#6b7280;font-size:0.875rem;">This code expires in <strong>5 minutes</strong>. If you didn't create a poof.life account, you can ignore this email.</p>
+            <p style="color:#6b7280;font-size:0.875rem;">This code expires in <strong>5 minutes</strong>. If you didn't create an Event Web Gen account, you can ignore this email.</p>
           </div>
         `,
       }),
@@ -681,7 +681,7 @@ async function sendBuildNotificationEmail(userId, siteUrl, siteName) {
       method: "POST",
       headers: { "api-key": BREVO_API_KEY, "Content-Type": "application/json" },
       body: JSON.stringify({
-        sender: { name: "poof.life", email: BREVO_SENDER_EMAIL },
+        sender: { name: "Event Web Gen", email: BREVO_SENDER_EMAIL },
         to: [{ email: user.email }],
         subject: `Your website "${siteName}" is live!`,
         htmlContent: `
@@ -693,7 +693,7 @@ async function sendBuildNotificationEmail(userId, siteUrl, siteName) {
                 Visit your site
               </a>
             </p>
-            <p style="color:#6b7280;font-size:0.875rem;">You can also find it any time in your poof.life dashboard.</p>
+            <p style="color:#6b7280;font-size:0.875rem;">You can also find it any time in your Event Web Gen dashboard.</p>
           </div>
         `,
       }),
@@ -2173,6 +2173,30 @@ function extractSectionsFromHistory(euHistory) {
   return null;
 }
 
+function buildEuContextFromSpec(spec) {
+  const parts = [
+    spec.eventName   && `Event name: ${spec.eventName}`,
+    spec.eventType   && `Event type: ${spec.eventType}`,
+    spec.date        && `Date: ${spec.date}`,
+    spec.time        && `Time: ${spec.time}`,
+    spec.location    && `Location: ${spec.location}`,
+    spec.vibe        && `Vibe / atmosphere: ${spec.vibe}`,
+    spec.colors?.length      && `Colors: ${spec.colors.join(", ")}`,
+    spec.keyPeople?.length   && `Key people: ${spec.keyPeople.join(", ")}`,
+    spec.story       && `Story: ${spec.story}`,
+    spec.sections?.length    && `Sections to include: ${spec.sections.join(", ")}`,
+    spec.guestCount  && `Guest count: ${spec.guestCount}`,
+    (spec.existingBranding?.hasLogo || spec.existingBranding?.colors?.length || spec.existingBranding?.notes) &&
+      `Existing branding: ${[
+        spec.existingBranding.hasLogo ? "has logo" : "no logo",
+        spec.existingBranding.colors?.length ? `colors: ${spec.existingBranding.colors.join(", ")}` : "",
+        spec.existingBranding.notes ?? "",
+      ].filter(Boolean).join(", ")}`,
+    spec.additionalNotes && `Additional notes: ${spec.additionalNotes}`,
+  ].filter(Boolean);
+  return parts.join("\n");
+}
+
 async function runEuBuild(session, genId, resumeFromStep = null) {
   if (!anthropic && !process.env.DEEPSEEK_API_KEY) { session.euError("No LLM API key configured."); return; }
   if (session.cancelled || !session.euContext) { session.euError("No event context collected."); return; }
@@ -3203,7 +3227,7 @@ app.get("/api/analytics/report.pdf", requireAdmin, async (req, res) => {
 
     const doc = new PDFDocument({ margin: 50, size: "A4" });
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="poof-report-${dateStr}.pdf"`);
+    res.setHeader("Content-Disposition", `attachment; filename="event-web-gen-report-${dateStr}.pdf"`);
     doc.pipe(res);
 
     const BLUE = "#1a6cf6";
@@ -3236,7 +3260,7 @@ app.get("/api/analytics/report.pdf", requireAdmin, async (req, res) => {
     }
 
     // ── Header ──
-    doc.fillColor(BLUE).fontSize(22).font("Helvetica-Bold").text("poof.life Usage Report", 50, 50);
+    doc.fillColor(BLUE).fontSize(22).font("Helvetica-Bold").text("Event Web Gen Usage Report", 50, 50);
     doc.fillColor(GRAY).fontSize(10).font("Helvetica").text(`Generated ${dateStr} · App v${APP_VERSION}`, 50, 80);
     doc.moveDown(1.5);
 
@@ -3282,7 +3306,7 @@ app.get("/api/analytics/report.pdf", requireAdmin, async (req, res) => {
     // ── Footer ──
     doc.moveDown(1);
     doc.fillColor(GRAY).fontSize(8).font("Helvetica")
-      .text(`poof.life admin dashboard · v${APP_VERSION} · ${dateStr}`, 50, doc.y, { align: "center", width: W });
+      .text(`Event Web Gen admin dashboard · v${APP_VERSION} · ${dateStr}`, 50, doc.y, { align: "center", width: W });
 
     doc.end();
   } catch (e) {
@@ -3575,12 +3599,12 @@ app.post("/api/admin/test-email", requireAdmin, async (req, res) => {
       method: "POST",
       headers: { "api-key": BREVO_API_KEY, "Content-Type": "application/json" },
       body: JSON.stringify({
-        sender: { name: "poof.life", email: BREVO_SENDER_EMAIL },
+        sender: { name: "Event Web Gen", email: BREVO_SENDER_EMAIL },
         to: [{ email: to }],
-        subject: "poof.life — email test",
+        subject: "Event Web Gen — email test",
         htmlContent: `<div style="font-family:sans-serif;padding:2rem;max-width:480px;margin:0 auto;">
           <h2 style="color:#5b21b6;">Email test</h2>
-          <p>If you're reading this, Brevo is configured correctly on poof.life.</p>
+          <p>If you're reading this, Brevo is configured correctly on Event Web Gen.</p>
         </div>`,
       }),
     });
@@ -3588,6 +3612,79 @@ app.post("/api/admin/test-email", requireAdmin, async (req, res) => {
     if (!r.ok) return res.status(r.status).json({ error: body.message ?? "Brevo error" });
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Admin: import questionnaire spec ─────────────────────────────────────────
+app.post("/api/admin/import-spec", requireAdmin, async (req, res) => {
+  const payload = req.body;
+  if (!payload?.spec || !payload?.transcript) {
+    return res.status(400).json({ error: "Invalid import file — missing spec or transcript" });
+  }
+  if (payload.source !== "kprcs-intake") {
+    return res.status(400).json({ error: `Unsupported import source: ${payload.source ?? "unknown"}` });
+  }
+
+  const spec = payload.spec;
+  const transcript = Array.isArray(payload.transcript) ? payload.transcript : [];
+  const imageUrls = Array.isArray(payload.imageUrls) ? payload.imageUrls : [];
+  const euContext = buildEuContextFromSpec(spec);
+  const eventHint = [spec.eventName, spec.eventType].filter(Boolean).join(" — ");
+
+  try {
+    const row = await queryOne(
+      `INSERT INTO chat_sessions (user_id, state, eu_context, event_hint, updated_at)
+       VALUES ($1, 'planning', $2, $3, now()) RETURNING id`,
+      [req.session.userId, euContext, eventHint]
+    );
+    const sessionId = row.id;
+
+    // Persist transcript as chat_messages so it's readable in the DB
+    for (const m of transcript) {
+      if (!m.role || !m.content) continue;
+      await query(
+        `INSERT INTO chat_messages (chat_session_id, role, content, created_at)
+         VALUES ($1, $2, $3, now())`,
+        [sessionId, m.role, typeof m.content === "string" ? m.content : JSON.stringify(m.content)]
+      );
+    }
+
+    // Save a snapshot of the transcript history for undo/rollback compatibility
+    const euHistory = transcript.map((m) => ({ role: m.role, content: m.content }));
+    await query(
+      `INSERT INTO session_snapshots (chat_session_id, snapshot_index, eu_history)
+       VALUES ($1, 0, $2::jsonb)`,
+      [sessionId, JSON.stringify(euHistory)]
+    );
+
+    // Download and analyze images (if any)
+    for (let i = 0; i < imageUrls.length; i++) {
+      try {
+        const imgRes = await fetch(imageUrls[i]);
+        if (!imgRes.ok) continue;
+        const buffer = Buffer.from(await imgRes.arrayBuffer());
+        const base64 = buffer.toString("base64");
+        const mimeType = imgRes.headers.get("content-type") ?? "image/jpeg";
+        const filename = (imageUrls[i].split("/").pop()?.split("?")[0] ?? `image-${i}.jpg`);
+
+        let analysis = null;
+        try {
+          const { text: raw } = await callLLM("vision", null, null, null, 1024, { imageContent: { base64, mimeType } });
+          analysis = safeParseJSON(raw);
+        } catch (e) {
+          console.error(`[import] Vision analysis failed for image ${i}:`, e.message);
+        }
+        const finalAnalysis = analysis ?? { recommended_placement: "gallery", mood: "celebratory", dominant_colors: [], design_notes: "" };
+        await saveImageAnalysisRecord(sessionId, { filename, mimeType, analysis: finalAnalysis }, i);
+      } catch (e) {
+        console.error(`[import] Image ${i} processing error:`, e.message);
+      }
+    }
+
+    res.json({ sessionId, eventName: spec.eventName ?? "Imported Event" });
+  } catch (e) {
+    console.error("[import] Failed to create session:", e);
+    res.status(500).json({ error: e.message });
+  }
 });
 
 // ── Test sites ─────────────────────────────────────────────────────────────────
@@ -4021,6 +4118,60 @@ wss.on("connection", (ws, req) => {
         .catch((e) => { console.error("[WS] eu-publish error:", e); session.euError(e.message); });
     }
 
+    // ── Admin: build a website from an imported questionnaire session ────────
+    if (msg.type === "admin-build") {
+      if (userRole !== "admin") return;
+      if (session.busy) return session.euError("A build is already in progress. Please wait.");
+      const { sessionId: importSessionId } = msg;
+      if (!importSessionId) return;
+      session.busy = true;
+      (async () => {
+        try {
+          const existing = await queryOne(
+            `SELECT cs.id, cs.eu_context, cs.eu_brand_brief, cs.eu_gen_id, cs.event_hint,
+                    cs.eu_build_step, cs.eu_copy_doc, cs.eu_raw_html
+             FROM chat_sessions cs
+             WHERE cs.id = $1 AND cs.user_id = $2`,
+            [importSessionId, session.userId]
+          );
+          if (!existing) {
+            session.euError("Imported session not found or not owned by this admin.");
+            return;
+          }
+          // Load session state without triggering auto-resume
+          session.chatSessionId  = existing.id;
+          session.euContext      = existing.eu_context ?? null;
+          session.euBrandBrief   = existing.eu_brand_brief ?? null;
+          session.euBuildStep    = existing.eu_build_step ?? null;
+          session.euCopyDoc      = existing.eu_copy_doc ?? null;
+          session.euRawHtml      = existing.eu_raw_html ?? null;
+          session.euGenId        = existing.eu_gen_id ?? 0;
+          session.euEventHint    = existing.event_hint ?? null;
+          session.euSelectedSections = null;
+
+          const analyses = await query(
+            `SELECT filename, mime_type, analysis FROM image_analyses
+             WHERE chat_session_id = $1 ORDER BY sort_order`,
+            [existing.id]
+          );
+          session.euImageAnalyses = analyses.map((a) => ({
+            filename: a.filename,
+            mimeType: a.mime_type,
+            data: null,
+            analysis: typeof a.analysis === "string" ? JSON.parse(a.analysis) : a.analysis,
+          }));
+
+          const genId = ++session.euGenId;
+          runEuBuild(session, genId)
+            .catch((e) => { console.error("[WS] admin-build error:", e); session.buildFailed = true; session.euError(e.message); });
+        } catch (e) {
+          console.error("[WS] admin-build load error:", e);
+          session.euError(e.message);
+        }
+      })();
+      return;
+    }
+
     // ── Switch to a specific chat session (My Sites → Continue) ─────────────
     if (msg.type === "eu-load-session") {
       const { chatSessionId } = msg;
@@ -4197,7 +4348,7 @@ applyMigrations()
     runDailySweep();
     setInterval(runDailySweep, 24 * 60 * 60 * 1000);
     server.listen(PORT, () => {
-      console.log(`poof.life web app → http://localhost:${PORT}`);
+      console.log(`Event Web Gen web app → http://localhost:${PORT}`);
     });
   })
   .catch((e) => {

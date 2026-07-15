@@ -5,7 +5,7 @@
  *
  * Required env vars:
  *   DATABASE_URL   - PostgreSQL connection string
- *   ADMIN_EMAIL    - admin email (default: admin@poof.life)
+ *   ADMIN_EMAIL    - admin email (default: admin@example.com)
  *   ADMIN_USERNAME - admin username (default: admin)
  *   ADMIN_PASSWORD - admin password (required)
  */
@@ -20,7 +20,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenvConfig({ path: path.join(__dirname, "../.env") });
 dotenvConfig({ path: path.join(__dirname, "../../.env") });
 
-const email = (process.env.ADMIN_EMAIL ?? "admin@poof.life").toLowerCase();
+const email = (process.env.ADMIN_EMAIL ?? "admin@example.com").toLowerCase();
 const username = process.env.ADMIN_USERNAME ?? "admin";
 const password = process.env.ADMIN_PASSWORD;
 

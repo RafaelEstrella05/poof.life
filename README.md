@@ -1,12 +1,12 @@
-# poof.life
+# AI Event Website Generator
 
-**AI-powered website builder** — an agentic LLM pipeline that turns a plain-language description into a fully designed, deployed website, with no manual coding required.
+**AI-powered event website builder** — an agentic LLM pipeline that turns a plain-language description into a fully designed, deployed website, with no manual coding required.
 
-![poof.life screenshot](sample_image.png)
+![AI Event Website Generator screenshot](sample_image.png)
 
 ## Overview
 
-poof.life is a full-stack SaaS application: a user describes the site they want, and a multi-step agentic pipeline clarifies requirements, plans the page structure, generates production-ready HTML/CSS/JS, analyzes uploaded photos to inform design placement, and deploys the result live — then keeps iterating based on follow-up edits.
+**Event Web Gen** is a full-stack SaaS application: a user describes the event site they want, and a multi-step agentic pipeline clarifies requirements, plans the page structure, generates production-ready HTML/CSS/JS, analyzes uploaded photos to inform design placement, and deploys the result live — then keeps iterating based on follow-up edits.
 
 ## Highlights
 
@@ -161,14 +161,14 @@ Add these variables to your existing `.env` file (or copy `.env.example` if one 
 ```env
 # PostgreSQL
 POSTGRES_PASSWORD=changeme
-DATABASE_URL=postgresql://pooflife:changeme@postgres:5432/pooflife
+DATABASE_URL=postgresql://eventwebgen:changeme@postgres:5432/eventwebgen
 
 # Session security — generate with:
 # node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 SESSION_SECRET=your_64_char_random_hex_string
 
 # Admin account (used by seed script)
-ADMIN_EMAIL=admin@poof.life
+ADMIN_EMAIL=admin@example.com
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD=your_secure_admin_password
 
@@ -177,7 +177,7 @@ ANTHROPIC_API_KEY=...
 VERCEL_TOKEN=...
 ```
 
-> **Local development** (without Docker): set `DATABASE_URL` to point to a local Postgres instance, e.g. `postgresql://postgres:postgres@localhost:5432/pooflife`.
+> **Local development** (without Docker): set `DATABASE_URL` to point to a local Postgres instance, e.g. `postgresql://postgres:postgres@localhost:5432/eventwebgen`.
 
 ### 2. Start with Docker Compose
 

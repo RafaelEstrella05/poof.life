@@ -1,6 +1,6 @@
 .env
 node_modules
-website/node_modules
 test-sites/
 images/
 images.db
+.claude/settings.local.json

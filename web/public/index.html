@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>poof.life</title>
+<title>Event Web Gen</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -783,11 +783,12 @@ footer {
 <body>
 
 <header>
-  <div class="brand">✨ poof.life</div>
+  <div class="brand">✨ Event Web Gen</div>
   <nav>
     <button id="nav-production" onclick="showView('production')">Production</button>
     <button id="nav-test" onclick="showView('test')">Test Sites</button>
     <button id="nav-generate" onclick="showView('generate')" class="active" style="color:#a78bfa">+ Generate</button>
+    <button id="nav-import" onclick="showView('import')">Import</button>
     <button id="nav-analytics" onclick="showView('analytics')">Analytics</button>
     <button id="nav-users" onclick="showView('users')">Users</button>
     <button id="nav-tools" onclick="showView('tools')">Tools</button>
@@ -1118,9 +1119,71 @@ footer {
     </div>
   </div>
 
+  <!-- ── Import from Questionnaire view ── -->
+  <div id="view-import" class="view">
+    <div class="section-header">
+      <div class="section-title">Import from Questionnaire</div>
+    </div>
+
+    <!-- Step 1: Upload the file -->
+    <div id="import-upload-card" class="card" style="max-width:560px;">
+      <div class="card-header"><div class="card-title">Upload Questionnaire File</div></div>
+      <div class="card-body">
+        <p style="font-size:0.875rem;color:#a1a1aa;margin-bottom:1.25rem;line-height:1.5;">
+          In the kprcs-intake admin panel, open a completed session and click <strong style="color:#e4e4e7;">Download for Event Web Gen</strong>.
+          Then upload that <code>intake-*.json</code> file here to generate a website.
+        </p>
+        <div class="form-group">
+          <label class="form-label">Intake file (.json)</label>
+          <input type="file" id="import-file-input" accept=".json"
+            style="display:block;padding:0.45rem 0;font-size:0.875rem;color:#e4e4e7;font-family:inherit;cursor:pointer;">
+        </div>
+        <div style="margin-top:1rem;">
+          <button class="btn btn-primary btn-lg" onclick="startImport()" id="import-btn">Import &amp; Analyze Images</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Step 2: Ready to build -->
+    <div id="import-ready-card" class="card hidden" style="max-width:560px;">
+      <div class="card-header">
+        <div class="card-title" id="import-event-name-title">Event Ready</div>
+      </div>
+      <div class="card-body">
+        <p id="import-event-meta" style="font-size:0.875rem;color:#a1a1aa;margin-bottom:1.25rem;line-height:1.5;"></p>
+        <div style="display:flex;gap:0.75rem;flex-wrap:wrap;">
+          <button class="btn btn-primary btn-lg" onclick="triggerImportBuild()">Build Website ✨</button>
+          <button class="btn btn-ghost" onclick="resetImport()">← Start over</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Step 3: Build in progress -->
+    <div id="import-building-card" class="card hidden" style="max-width:560px;">
+      <div class="card-header"><div class="card-title">Building…</div></div>
+      <div class="card-body">
+        <p id="import-build-step-label" style="font-size:0.875rem;color:#a78bfa;margin-bottom:0.75rem;font-weight:500;">Starting build…</p>
+        <div id="import-build-log"
+          style="background:#0d0d10;border-radius:6px;padding:0.75rem;font-family:monospace;font-size:0.78rem;color:#a1a1aa;max-height:220px;overflow-y:auto;white-space:pre-wrap;line-height:1.4;"></div>
+      </div>
+    </div>
+
+    <!-- Step 4: Preview ready -->
+    <div id="import-done-card" class="card hidden" style="max-width:560px;">
+      <div class="card-header"><div class="card-title">Website Ready ✓</div></div>
+      <div class="card-body">
+        <p style="font-size:0.875rem;color:#a1a1aa;margin-bottom:1rem;">The website has been built from the questionnaire. Preview it below.</p>
+        <div style="display:flex;gap:0.75rem;flex-wrap:wrap;">
+          <button class="btn btn-primary" id="import-preview-btn" onclick="">Open Preview</button>
+          <button class="btn btn-ghost" onclick="resetImport()">Import Another</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
 </main>
 
-<footer id="app-footer">poof.life</footer>
+<footer id="app-footer">Event Web Gen</footer>
 
 <!-- Preview overlay -->
 <div class="preview-overlay" id="preview-overlay" onclick="closePreview(event)">
@@ -1543,6 +1606,13 @@ function connectWS(initMsg) {
 }
 
 function handleWsMessage(msg) {
+  // Route EU build events to import view handlers when import is active
+  if (['eu-building','eu-preview-ready','eu-error'].includes(msg.type) && currentView === 'import') {
+    handleImportBuildMessage(msg); return;
+  }
+  if (msg.type === 'stream' && currentView === 'import' && importSessionId) {
+    handleImportBuildMessage(msg); return;
+  }
   switch (msg.type) {
     case 'capabilities':   applyCapabilities(msg); break;
     case 'pass':          onPass(msg.n, msg.label); break;
@@ -1916,7 +1986,7 @@ function onImageAnalysisDone(count, skipped) {
 refreshProduction();
 refreshTestSites();
 fetch('/api/version').then(r => r.json()).then(({ version }) => {
-  document.getElementById('app-footer').textContent = `poof.life v${version}`;
+  document.getElementById('app-footer').textContent = `Event Web Gen v${version}`;
 }).catch(() => {});
 
 // ── Analytics ──────────────────────────────────────────────────────────────────
@@ -2256,6 +2326,116 @@ async function sendTestEmail() {
     result.style.color = 'var(--error)';
   }
   result.style.display = 'block';
+}
+
+// ── Import from Questionnaire ──────────────────────────────────────────────────
+let importSessionId = null;
+let importSiteName = null;
+
+function resetImport() {
+  importSessionId = null;
+  importSiteName = null;
+  document.getElementById('import-file-input').value = '';
+  document.getElementById('import-upload-card').classList.remove('hidden');
+  document.getElementById('import-ready-card').classList.add('hidden');
+  document.getElementById('import-building-card').classList.add('hidden');
+  document.getElementById('import-done-card').classList.add('hidden');
+  document.getElementById('import-build-log').textContent = '';
+}
+
+async function startImport() {
+  const fileInput = document.getElementById('import-file-input');
+  const file = fileInput.files[0];
+  if (!file) return toast('Please select a file first', 'error');
+
+  let payload;
+  try {
+    payload = JSON.parse(await file.text());
+  } catch {
+    return toast('Could not parse file — make sure it is a valid .json file', 'error');
+  }
+
+  const btn = document.getElementById('import-btn');
+  btn.textContent = 'Analyzing…';
+  btn.disabled = true;
+
+  try {
+    const res = await fetch('/api/admin/import-spec', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      toast(data.error ?? 'Import failed', 'error');
+      return;
+    }
+
+    importSessionId = data.sessionId;
+    const spec = payload.spec ?? {};
+    document.getElementById('import-event-name-title').textContent = data.eventName;
+    document.getElementById('import-event-meta').textContent = [
+      spec.eventType, spec.date, spec.location,
+      payload.imageUrls?.length ? `${payload.imageUrls.length} image${payload.imageUrls.length > 1 ? 's' : ''} analyzed` : null,
+      `Client: ${payload.clientEmail ?? 'unknown'}`,
+    ].filter(Boolean).join(' · ');
+
+    document.getElementById('import-upload-card').classList.add('hidden');
+    document.getElementById('import-ready-card').classList.remove('hidden');
+    toast('Import complete — ready to build', 'success');
+  } catch (e) {
+    toast(e.message, 'error');
+  } finally {
+    btn.textContent = 'Import & Analyze Images';
+    btn.disabled = false;
+  }
+}
+
+function triggerImportBuild() {
+  if (!importSessionId) return;
+  document.getElementById('import-ready-card').classList.add('hidden');
+  document.getElementById('import-building-card').classList.remove('hidden');
+
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    // Reuse the existing admin WS — explicitly load and build the imported session
+    ws.send(JSON.stringify({ type: 'admin-build', sessionId: importSessionId }));
+  } else {
+    // Open a fresh WS — server auto-detects the imported session (most recent non-idle) and starts the build
+    closeWS();
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const sock = new WebSocket(`${proto}//${location.host}`);
+    ws = sock;
+    sock.addEventListener('message', (e) => {
+      try { handleImportBuildMessage(JSON.parse(e.data)); } catch {}
+    });
+    sock.addEventListener('open', () => { sock.wasOpen = true; });
+    sock.onclose = (e) => { if (ws === sock) ws = null; };
+    sock.onerror = () => toast('WebSocket error — check your connection', 'error');
+  }
+}
+
+function handleImportBuildMessage(msg) {
+  const stepLabels = { brand_brief: 'Pass 1 — Brand Brief', copywriting: 'Pass 2 — Copywriting', html: 'Pass 3 — HTML Generation' };
+  if (msg.type === 'eu-building') {
+    const label = stepLabels[msg.step] ?? msg.step ?? 'Building…';
+    document.getElementById('import-build-step-label').textContent = label;
+  } else if (msg.type === 'stream') {
+    const log = document.getElementById('import-build-log');
+    log.textContent += msg.text;
+    log.scrollTop = log.scrollHeight;
+  } else if (msg.type === 'eu-preview-ready') {
+    importSiteName = msg.previewUrl?.split('/preview/')?.[1]?.replace(/\/$/, '') ?? null;
+    document.getElementById('import-building-card').classList.add('hidden');
+    document.getElementById('import-done-card').classList.remove('hidden');
+    const previewBtn = document.getElementById('import-preview-btn');
+    previewBtn.onclick = () => openPreview(msg.previewUrl, importSiteName ?? 'Preview');
+    refreshTestSites();
+    toast('Website built!', 'success');
+  } else if (msg.type === 'eu-error') {
+    document.getElementById('import-building-card').classList.add('hidden');
+    document.getElementById('import-ready-card').classList.remove('hidden');
+    toast(msg.message ?? 'Build failed', 'error');
+  }
 }
 
 </script>

@@ -59,7 +59,7 @@ const server = http.createServer((req, res) => {
 
 server.listen(PORT, () => {
   const url = `http://localhost:${PORT}`;
-  console.log(`\n  poof.life viewer → ${url}\n`);
+  console.log(`\n  Event Web Gen viewer → ${url}\n`);
 
   // Auto-open in the default browser (cross-platform)
   const open =

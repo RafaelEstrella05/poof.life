@@ -295,7 +295,7 @@ function extractJson(rawText) {
 // ---------------------------------------------------------------------------
 
 async function main() {
-  console.log('\n=== poof.life Image Analyzer ===\n');
+  console.log('\n=== Event Web Gen Image Analyzer ===\n');
 
   if (SITE_ID_FILTER) console.log(`  Site filter : ${SITE_ID_FILTER}`);
   if (FORCE_REANALYZE) console.log('  Mode        : --force (re-analyzing cached images)');
